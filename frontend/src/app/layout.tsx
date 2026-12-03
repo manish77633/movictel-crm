@@ -1,12 +1,25 @@
 import type { Metadata } from 'next'
+import localFont from 'next/font/local'
 import './styles.css'
+const inter = localFont({
+  src: './fonts/inter.woff2',
+  variable: '--font-inter',
+  weight: '400 800',
+  display: 'swap',
+})
+const jakarta = localFont({
+  src: './fonts/plus-jakarta-sans.woff2',
+  variable: '--font-jakarta',
+  weight: '400 800',
+  display: 'swap',
+})
 export const metadata: Metadata = {
-  title: 'Relay — Lead management',
+  title: 'movictel-crm',
   description: 'Import Google Sheets leads and manage client workspaces.',
 }
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className={inter.variable + ' ' + jakarta.variable}>
       <body>{children}</body>
     </html>
   )

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { clientAssignees } from './client-assignment.js'
 import { z } from 'zod'
 import {
   Activity,
@@ -51,8 +52,9 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     field_data?: { name: string; values: string[] }[]
     campaign_name?: string
     platform?: string
+    created_time?: string
   }>(leadId, await pageToken(workspaceId, pageId), {
-    fields: 'id,field_data,campaign_name,platform',
+    fields: 'id,field_data,campaign_name,platform,created_time',
   })
   const answers = Object.fromEntries(
     (fetched.field_data || []).map((item) => [item.name, item.values]),
@@ -64,21 +66,31 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     !!env.META_OPT_IN_ACCEPTED_VALUE &&
     answers[env.META_OPT_IN_FIELD]?.[0] === env.META_OPT_IN_ACCEPTED_VALUE
   const consent = consentAllowed && !historical ? 'granted' : 'unknown'
-  const row = await Lead.findOneAndUpdate(
-    { workspaceId, source, externalId: leadId },
-    {
-      $setOnInsert: {
-        ...normalizeLead(answers, leadId),
-        pageId,
-        formId,
-        campaign: fetched.campaign_name,
-        status: 'New',
-        consent,
-        consentAt: consent === 'granted' ? new Date() : undefined,
-      },
-    },
-    { upsert: true, new: true },
-  )
+  const receivedAt = fetched.created_time ? new Date(fetched.created_time) : undefined
+  const row = await mongoose.connection.transaction(async (session) => {
+    const filter = { workspaceId, source, externalId: leadId }
+    const existing = await Lead.findOne(filter).session(session)
+    if (existing) return existing
+    const [assignedTo] = await clientAssignees(workspaceId, undefined, 1, session)
+    const [created] = await Lead.create(
+      [
+        {
+          ...filter,
+          ...normalizeLead(answers, leadId),
+          pageId,
+          formId,
+          campaign: fetched.campaign_name,
+          status: 'New',
+          consent,
+          consentAt: consent === 'granted' ? new Date() : undefined,
+          receivedAt: receivedAt && Number.isFinite(receivedAt.getTime()) ? receivedAt : undefined,
+          assignedTo,
+        },
+      ],
+      { session },
+    )
+    return created
+  })
   if (!row) return
   await Activity.updateOne(
     { workspaceId, eventKey },
@@ -153,20 +165,25 @@ async function whatsappEvent(workspaceId: string, value: unknown) {
           .sort('-createdAt')
           .session(session)
     if (existing?.leadId && !lead) return
-    if (!lead)
-      [lead] = await Lead.create(
+    if (!lead) {
+      const [assignedTo] = await clientAssignees(workspaceId, undefined, 1, session)
+      const [created] = await Lead.create(
         [
           {
             workspaceId,
             phone,
             name: phone,
             source: 'WhatsApp',
+            receivedAt: time,
+            assignedTo,
             status: 'New',
             consent: optedOut ? 'opted_out' : 'unknown',
           },
         ],
         { session },
       )
+      lead = created
+    }
     const leadId = String(lead._id)
     const chat = await Conversation.findOneAndUpdate(
       { workspaceId, phone },

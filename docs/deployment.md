@@ -1,4 +1,4 @@
-# Deploy Relay
+# Deploy movictel-crm
 
 ## Data services
 
@@ -70,3 +70,30 @@ deployment path, Node binary path, and backend environment for cron. Example:
 The command uses the backend MongoDB connection and does not require Redis.
 The existing API also runs a persistent BullMQ worker by default for other CRM
 features. Use a VPS or another runtime supporting that worker for the full CRM.
+
+## New lead notifications
+
+Under **Admin panel → Client access → Campaigns**, select each sheet connection
+and its permitted tabs. Team members inherit the client's access. Existing
+connection-wide grants include every tab. Removing or switching a specific tab
+clears its previous tab-level grant.
+
+Google Sheets sync creates website notifications for new leads. Client owners
+receive them for accessible tabs. Team members receive them for leads assigned
+to them. Opening the bell marks the inbox read. Users can mark individual
+items unread or delete selected items.
+
+For optional email summaries, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASSWORD`, and `SMTP_FROM` on the backend or scheduled sync process.
+Use a verified sender and a TLS-enabled SMTP endpoint with password
+authentication. Port 465 uses implicit TLS. Other ports require STARTTLS.
+Client owners automatically receive summaries for new leads in their accessible
+tabs. They can turn on emails for individual teammates under **Team**. Teammates
+receive summaries only for their newly assigned leads. Recipients get one email per sync run, with campaign
+counts, up to 20 lead links, and a dashboard link for the full batch. Initial
+imports when connecting or replacing tabs do not alert on historical rows.
+
+SMTP must be reachable from the backend host. [Render Free web services](https://render.com/docs/free) block outbound SMTP ports 25, 465 and 587. Temporary SMTP rejections are
+retried with backoff. Confirm delivery in staging with a test client before
+enabling it for clients. Ambiguous SMTP delivery failures are kept for
+inspection without automatic retry.

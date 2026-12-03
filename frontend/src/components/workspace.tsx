@@ -1,8 +1,8 @@
 'use client'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Suspense, useEffect, useState } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import {
   AudioLines,
   Bell,
@@ -10,21 +10,32 @@ import {
   ChevronDown,
   ChevronsUpDown,
   CircleHelp,
+  CircleCheck,
   ChartNoAxesCombined,
   ContactRound,
   LayoutDashboard,
   Columns3,
+  ExternalLink,
+  Eye,
   LogOut,
   Menu,
+  MessageCircle,
   PanelLeftClose,
+  Pencil,
   Plus,
   Search,
+  Save,
   RefreshCw,
   Sheet,
   Settings,
+  SlidersHorizontal,
+  Trash2,
+  UserMinus,
+  UserPlus,
+  KeyRound,
   UsersRound,
 } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, apiRequest, clientPreviewLink } from '../lib/api'
 import {
   stages,
   reportFrom,
@@ -34,11 +45,40 @@ import {
   type Task,
   type Activity,
 } from '../lib/demo'
-import { Avatar, ContactLinks, Dashboard, LeadTable, Status, shortDate } from './dashboard'
+import {
+  Avatar,
+  ContactLinks,
+  Dashboard,
+  LeadTable,
+  LeadTimestamp,
+  Status,
+  shortDate,
+} from './dashboard'
 import { Pipeline } from './pipeline'
-import { useApi, useWorkspace, type LeadDetails, type Member } from './workspace-data'
+import {
+  ClientPreviewContext,
+  useApi,
+  useWorkspace,
+  type LeadDetails,
+  type Member,
+} from './workspace-data'
 import { ActionForm, Dialog, Empty, FollowUpFields, LeadFields } from './crm-forms'
-import { GoogleSheets, SyncFeedback, useSheetSync, type CampaignSheet } from './google-sheets'
+import {
+  GoogleSheets,
+  SyncFeedback,
+  sheetChangeText,
+  useSheetSync,
+  type CampaignSheet,
+} from './google-sheets'
+import { Support, useSupportThreads } from './support'
+import { PasswordField } from './password-field'
+import {
+  NotificationInbox,
+  formatNotificationDate,
+  initialNotificationFilters,
+  type AlertItem,
+  type NotificationPage,
+} from './notifications'
 
 const navigation = [
   ['Overview', LayoutDashboard],
@@ -47,6 +87,8 @@ const navigation = [
   ['Follow-ups', CalendarDays],
   ['Analytics', ChartNoAxesCombined],
   ['Admin panel', UsersRound],
+  ['Support', MessageCircle],
+  ['Team', UsersRound],
   ['Settings', Settings],
 ] as const
 type View = (typeof navigation)[number][0]
@@ -67,34 +109,124 @@ function saveLead(input: Record<string, string>) {
 function saveTask(input: Record<string, string>, leadId: string) {
   return { ...input, leadId, dueAt: new Date(input.dueAt).toISOString() }
 }
-type Notification = { _id: string; text: string; read: boolean }
+type ClientProfile = {
+  name: string
+  email: string
+  phone: string
+  notificationEmails: string[]
+}
+
+function clientProfileInput(input: Record<string, string>) {
+  return {
+    name: input.name,
+    email: input.email,
+    phone: input.phone,
+    notificationEmails: input.notificationEmails
+      .split(',')
+      .map((address) => address.trim())
+      .filter(Boolean),
+    ...(input.password && { password: input.password }),
+  }
+}
+
+function ClientProfileFields({ profile }: { profile?: ClientProfile }) {
+  return (
+    <>
+      <label>
+        Client name
+        <input name="name" required maxLength={160} defaultValue={profile?.name} />
+      </label>
+      <label>
+        Primary login email
+        <input name="email" type="email" required maxLength={254} defaultValue={profile?.email} />
+      </label>
+      <label>
+        Phone number
+        <input name="phone" type="tel" maxLength={40} defaultValue={profile?.phone} />
+      </label>
+      <label>
+        Extra notification emails
+        <input
+          name="notificationEmails"
+          type="email"
+          multiple
+          defaultValue={profile?.notificationEmails.join(', ')}
+        />
+        <small>
+          Separate addresses with commas. Lead summaries go to the primary email and each extra
+          address when enabled.
+        </small>
+      </label>
+      <PasswordField
+        label={profile ? 'New password' : 'Password'}
+        name="password"
+        autoComplete="new-password"
+        minLength={12}
+        maxLength={128}
+        required={!profile}
+      />
+      {profile ? (
+        <small>
+          Leave the password blank to keep it. Changing the primary email or password signs the
+          client out of existing sessions.
+        </small>
+      ) : (
+        <p>Share these sign-in details with the client privately.</p>
+      )}
+    </>
+  )
+}
 export function Workspace() {
   const [client] = useState(
     () => new QueryClient({ defaultOptions: { queries: { staleTime: 15_000 } } }),
   )
   return (
     <QueryClientProvider client={client}>
-      <Suspense fallback={<p>Loading…</p>}>
-        <WorkspaceContent />
+      <Suspense fallback={<Empty loading>Loading…</Empty>}>
+        <WorkspaceRoute />
       </Suspense>
     </QueryClientProvider>
+  )
+}
+function WorkspaceRoute() {
+  const params = useSearchParams()
+  const memberId = params.get('clientPreview')
+  const workspaceId = params.get('workspace') ?? ''
+  const preview = memberId === null ? null : { memberId, workspaceId }
+  return (
+    <ClientPreviewContext.Provider value={preview}>
+      <WorkspaceContent key={preview ? workspaceId + ':' + memberId : 'workspace'} />
+    </ClientPreviewContext.Provider>
   )
 }
 function WorkspaceContent() {
   const params = useSearchParams()
   const router = useRouter()
-  const demo = params.get('demo') === '1'
+  const queryClient = useQueryClient()
+  const preview = useContext(ClientPreviewContext)
+  const [previewEdit, setPreviewEdit] = useState(Boolean(preview))
+  const canEdit = !preview || previewEdit
+  const demo = !preview && params.get('demo') === '1'
   const requested = params.get('view')
   const [requestedView, setView] = useState<View | undefined>(
     () => navigation.find(([name]) => name === requested)?.[0],
   )
   const [drawer, setDrawer] = useState(false),
     [collapsed, setCollapsed] = useState(false)
-  const [dialog, setDialog] = useState(''),
-    [selectedLead, setSelectedLead] = useState('')
+  const requestedLead = params.get('lead')
+  const initialLead = requestedLead && /^[a-f0-9]{24}$/.test(requestedLead) ? requestedLead : ''
+  const [dialog, setDialog] = useState(initialLead ? 'details' : ''),
+    [selectedLead, setSelectedLead] = useState(initialLead)
+  const [notificationFilters, setNotificationFilters] = useState(initialNotificationFilters)
+  const [notificationBusy, setNotificationBusy] = useState(false)
+  const [teamEmailSaving, setTeamEmailSaving] = useState<{ id: string; enabled: boolean }>()
+  const [returnToInbox, setReturnToInbox] = useState(false)
+  const [focusedAlert, setFocusedAlert] = useState<AlertItem>()
+  const batch = params.get('batch')
   const [toast, setToast] = useState(''),
     [search, setSearch] = useState(''),
     [query, setQuery] = useState('')
+  const [success, setSuccess] = useState('')
   const [status, setStatus] = useState(''),
     [source, setSource] = useState(''),
     [agent, setAgent] = useState(''),
@@ -104,21 +236,31 @@ function WorkspaceContent() {
   const [selectedSheet, setSelectedSheet] = useState('')
   const [editingClient, setEditingClient] = useState<Member>()
   const [clientCampaignIds, setClientCampaignIds] = useState<string[] | null>(null)
-  const [range, setRange] = useState('30'),
+  const [clientTabs, setClientTabs] = useState<Record<string, number[]>>({})
+  const [range, setRange] = useState('all'),
     [from, setFrom] = useState(''),
     [to, setTo] = useState('')
   const [taskTab, setTaskTab] = useState('Upcoming')
   const [rescheduling, setRescheduling] = useState<Task>()
-  const state = useWorkspace(demo)
+  const state = useWorkspace(demo, params.get('workspace') ?? '', previewEdit)
   const { data, scope, workspace, account, mutate } = state
   const canManage = demo || workspace?.role === 'owner' || workspace?.role === 'admin'
   const crmAdmin = !!account.data?.canAdministerSheets
   const adminPanel = crmAdmin && canManage
-  const canAddLead = !workspace?.campaignRestricted
+  const canUseSupport = !preview && !demo && Boolean(adminPanel || workspace?.role === 'client')
+  const canUseTeam = !demo && !preview && workspace?.role === 'client'
+  const canCreateTeamMember = canUseTeam && !workspace?.teamMember
+  const supportThreads = useSupportThreads(scope, canUseSupport)
+  const supportCount = adminPanel
+    ? (supportThreads.data?.rows.filter((row) => row.needsReply).length ?? 0)
+    : 0
+  const canAddLead = !preview && !workspace?.campaignRestricted
   const view =
     requestedView === 'Admin panel' && !adminPanel
       ? 'Overview'
-      : (requestedView ?? (adminPanel ? 'Admin panel' : 'Overview'))
+      : (requestedView === 'Support' && !canUseSupport) || (requestedView === 'Team' && !canUseTeam)
+        ? 'Overview'
+        : (requestedView ?? (adminPanel ? 'Admin panel' : 'Overview'))
   const sheets = useApi<CampaignSheet[]>(scope, '/campaign-sheets')
   const campaignSheets = sheets.data || []
   const activeCampaign = campaignSheets.find((sheet) => sheet._id === selectedSheet)
@@ -132,6 +274,28 @@ function WorkspaceContent() {
         undefined,
       )
   const sheetSync = useSheetSync(scope, state.refreshWorkspace)
+  const seenSheetChanges = useRef<{ scope: string; values: Map<string, string | undefined> }>(null)
+  useEffect(() => {
+    if (!scope || preview || !sheets.data) return
+    const previous = seenSheetChanges.current
+    const rows = sheets.data
+    seenSheetChanges.current = {
+      scope,
+      values: new Map(rows.map((row) => [row._id, row.lastChangedAt])),
+    }
+    if (previous?.scope !== scope) return
+    const changes = rows.filter(
+      (row) =>
+        row.lastChangedAt &&
+        previous.values.has(row._id) &&
+        previous.values.get(row._id) !== row.lastChangedAt,
+    )
+    const description = sheetChangeText(
+      changes.reduce((total, row) => total + (row.lastChangeImported ?? 0), 0),
+      changes.reduce((total, row) => total + (row.lastChangeUpdated ?? 0), 0),
+    )
+    if (description) setSuccess(description + '.')
+  }, [scope, preview, sheets.data])
   useEffect(() => {
     const timer = setTimeout(() => {
       setQuery(search)
@@ -146,22 +310,31 @@ function WorkspaceContent() {
     }
   }, [toast])
   useEffect(() => {
-    document.title = view + ' | Relay'
-  }, [view])
+    if (!success) return
+    const timer = setTimeout(() => setSuccess(''), 5000)
+    return () => clearTimeout(timer)
+  }, [success])
+  useEffect(() => {
+    const client = preview && account.data?.user.name
+    document.title = (client ? client + ' · ' : '') + view + ' | movictel-crm'
+  }, [view, preview, account.data?.user.name])
   useEffect(() => {
     setSelection([])
   }, [scope, view, status, source, agent, sort, page, query, campaignSheetId])
   const [referenceTime] = useState(() => Date.now())
   const dateStart =
-    range === 'custom'
-      ? from
-        ? from + 'T00:00:00.000Z'
-        : undefined
-      : new Date(referenceTime - (Number(range) - 1) * 86400000).toISOString().slice(0, 10) +
-        'T00:00:00.000Z'
+    range === 'all'
+      ? undefined
+      : range === 'custom'
+        ? from
+          ? from + 'T00:00:00.000Z'
+          : undefined
+        : new Date(referenceTime - (Number(range) - 1) * 86400000).toISOString().slice(0, 10) +
+          'T00:00:00.000Z'
   const dateEnd = range === 'custom' && to ? to + 'T23:59:59.999Z' : undefined
   const dateParams = new URLSearchParams({
     ...(campaignSheetId && { campaignSheetId }),
+    ...(range === 'all' && { allDates: '1' }),
     ...(dateStart && { from: dateStart }),
     ...(dateEnd && { to: dateEnd }),
   })
@@ -174,6 +347,7 @@ function WorkspaceContent() {
     ...(status && view !== 'Pipeline' && { status }),
     ...(source && { source }),
     ...(agent && { assignedTo: agent }),
+    ...(batch && view === 'Leads' && { batch }),
   })
   const leadQuery = useApi<{ rows: Lead[]; total: number }>(
     scope,
@@ -187,9 +361,32 @@ function WorkspaceContent() {
     ['Overview', 'Analytics'].includes(view),
   )
   const team = useApi<Member[]>(scope, '/team', true)
+  const clientProfilePath = '/team/clients/' + editingClient?._id + '/account'
+  const clientProfile = useApi<ClientProfile>(
+    scope,
+    clientProfilePath,
+    Boolean(adminPanel && editingClient && dialog === 'edit-client-profile'),
+  )
   const tasks = useApi<Task[]>(scope, '/followups', ['Overview', 'Follow-ups'].includes(view))
   const activities = useApi<Activity[]>(scope, '/dashboard/activities', view === 'Overview')
-  const notifications = useApi<Notification[]>(scope, '/notifications')
+  const notificationParams = new URLSearchParams({
+    page: String(notificationFilters.page),
+    limit: '5',
+    q: notificationFilters.search,
+    category: notificationFilters.category,
+    status: notificationFilters.status,
+  })
+  const notifications = useApi<NotificationPage>(
+    scope,
+    '/notifications?' + notificationParams,
+    true,
+    true,
+  )
+  const notificationSettings = useApi<{ leadEmailEnabled: boolean }>(
+    scope,
+    '/notification-settings',
+    Boolean(canUseTeam && workspace?.teamMember && view === 'Settings'),
+  )
   const row = demo ? data.leads.find((lead) => lead._id === selectedLead) : detailsQuery.data?.row
   const details =
     demo && row
@@ -252,6 +449,11 @@ function WorkspaceContent() {
   const user = demo ? 'Taylor Morgan' : account.data?.user?.name || 'Account'
   function go(next: View) {
     setView(next)
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', next)
+    url.searchParams.delete('lead')
+    url.searchParams.delete('batch')
+    window.history.replaceState(null, '', url)
     setDrawer(false)
     setStatus('')
     setSource('')
@@ -261,12 +463,18 @@ function WorkspaceContent() {
     setDialog('')
   }
   function open(id: string) {
+    setReturnToInbox(false)
     setSelectedLead(id)
     setDialog('details')
   }
   function close() {
     setDialog('')
     setSelectedLead('')
+    if (params.has('lead')) {
+      const url = new URL(window.location.href)
+      url.searchParams.delete('lead')
+      window.history.replaceState(null, '', url)
+    }
   }
   async function change(
     path: string,
@@ -275,10 +483,50 @@ function WorkspaceContent() {
     label = 'Changes saved',
   ) {
     await mutate(path, method, body)
-    if (label) setToast(label)
+    if (label) setSuccess(label)
   }
   function run(action: () => Promise<unknown>) {
     void action().catch((error) => setToast((error as Error).message))
+  }
+  async function updateNotifications(
+    path: string,
+    method: string,
+    body: Record<string, unknown> = {},
+  ) {
+    setNotificationBusy(true)
+    try {
+      await change('/notifications' + path, method, body, '')
+    } finally {
+      setNotificationBusy(false)
+    }
+  }
+  async function openNotification(item: AlertItem) {
+    setNotificationBusy(true)
+    try {
+      if (item.leadId) {
+        const path = '/leads/' + item.leadId
+        const prefix = preview ? '/client-preview/' + encodeURIComponent(preview.memberId) : ''
+        await queryClient.fetchQuery({
+          queryKey: ['workspace', scope, path, prefix],
+          queryFn: () => api<LeadDetails>(prefix + path, scope),
+        })
+        open(item.leadId)
+        setReturnToInbox(true)
+      } else {
+        setFocusedAlert(item)
+        setDialog('notification-detail')
+      }
+      if (!preview && !demo && !item.read)
+        await change('/notifications/' + item._id, 'PATCH', { read: true }, '')
+    } finally {
+      setNotificationBusy(false)
+    }
+  }
+  function closeLeadDetails() {
+    const fromInbox = returnToInbox
+    setReturnToInbox(false)
+    close()
+    if (fromInbox) setDialog('notifications')
   }
   async function exportLeads() {
     let blob: Blob
@@ -295,9 +543,7 @@ function WorkspaceContent() {
         { type: 'text/csv' },
       )
     } else {
-      const response = await fetch('/api/v1/leads/export?' + filters, {
-        headers: { 'x-workspace-id': scope! },
-      })
+      const response = await apiRequest('/leads/export?' + filters, scope)
       if (!response.ok) throw new Error('Could not export leads. Try again.')
       blob = await response.blob()
     }
@@ -313,14 +559,16 @@ function WorkspaceContent() {
       <main className="account">
         <Link href="/" className="brand">
           <AudioLines />
-          Relay
+          movictel-crm
         </Link>
         <section className="surface">
           <h1>
             {account.isPending
               ? 'Loading workspace…'
               : account.isError
-                ? 'Sign in to your workspace'
+                ? preview
+                  ? 'Client dashboard unavailable'
+                  : 'Sign in to your workspace'
                 : crmAdmin
                   ? 'Admin panel'
                   : 'No workspace access'}
@@ -328,9 +576,14 @@ function WorkspaceContent() {
           {account.isError && (
             <>
               <p>{account.error.message}</p>
-              <Link className="button primary" href="/account">
-                Log in
-              </Link>
+              {!preview && (
+                <Link
+                  className="button primary"
+                  href={'/account?' + new URLSearchParams({ next: '/workspace?' + params })}
+                >
+                  Log in
+                </Link>
+              )}
             </>
           )}
           {crmAdmin && account.data && !account.data.rows.length && (
@@ -353,9 +606,11 @@ function WorkspaceContent() {
             </>
           )}
           {account.data && !crmAdmin && <p>Ask your CRM admin to grant workspace access.</p>}
-          <Link className="text-button" href="/workspace?demo=1">
-            Open the interactive demo
-          </Link>
+          {!preview && (
+            <Link className="text-button" href="/workspace?demo=1">
+              Open the interactive demo
+            </Link>
+          )}
         </section>
       </main>
     )
@@ -372,11 +627,12 @@ function WorkspaceContent() {
         <div className="sidebar-brand">
           <Link href="/" className="brand">
             <AudioLines size={22} />
-            <span>Relay</span>
+            <span>movictel-crm</span>
           </Link>
           <button
-            className="icon-button collapse"
+            className="icon-button sidebar-toggle"
             aria-label="Toggle sidebar"
+            title="Toggle sidebar"
             onClick={() => setCollapsed(!collapsed)}
           >
             <PanelLeftClose size={16} />
@@ -385,7 +641,8 @@ function WorkspaceContent() {
         <button
           className="workspace-switch"
           onClick={() => setDialog('workspaces')}
-          title="Switch workspace"
+          disabled={!!preview}
+          title={preview ? workspace?.name : 'Switch workspace'}
         >
           <span className="workspace-symbol">
             {(demo ? 'O' : workspace?.name?.[0] || 'R').toUpperCase()}
@@ -394,24 +651,43 @@ function WorkspaceContent() {
             <strong>{demo ? 'Orchard Studio' : workspace?.name}</strong>
             <small>{demo ? 'Demo workspace' : workspace?.role}</small>
           </span>
-          <ChevronsUpDown size={14} />
+          {!preview && <ChevronsUpDown size={14} />}
         </button>
         <nav aria-label="Workspace">
           {navigation
-            .filter(([name]) => name !== 'Admin panel' || adminPanel)
+            .filter(
+              ([name]) =>
+                (name !== 'Admin panel' || adminPanel) &&
+                (name !== 'Support' || canUseSupport) &&
+                (name !== 'Team' || canUseTeam),
+            )
             .map(([name, Icon]) => (
               <button
                 key={name}
                 className={view === name ? 'selected' : ''}
                 aria-current={view === name ? 'page' : undefined}
-                title={name}
+                title={
+                  name === 'Support' && supportCount
+                    ? 'Support · ' + supportCount + ' need a reply'
+                    : name === 'Support' && !adminPanel
+                      ? 'Report an issue'
+                      : name
+                }
                 onClick={() => {
                   setSearch('')
                   go(name)
                 }}
               >
                 <Icon size={17} />
-                <span>{name}</span>
+                <span>{name === 'Support' && !adminPanel ? 'Report an issue' : name}</span>
+                {name === 'Support' && supportCount > 0 && (
+                  <span
+                    className="ml-auto rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900"
+                    aria-label={supportCount + ' conversations need a reply'}
+                  >
+                    {supportCount}
+                  </span>
+                )}
               </button>
             ))}
         </nav>
@@ -420,16 +696,18 @@ function WorkspaceContent() {
             <CircleHelp size={17} />
             <span>Help</span>
           </button>
-          <button
-            onClick={async () => {
-              if (!demo) await api('/auth/logout', undefined, 'POST', {})
-              router.push('/')
-            }}
-            title={demo ? 'Exit demo' : 'Log out'}
-          >
-            <LogOut size={17} />
-            <span>{demo ? 'Exit demo' : 'Log out'}</span>
-          </button>
+          {!preview && (
+            <button
+              onClick={async () => {
+                if (!demo) await api('/auth/logout', undefined, 'POST', {})
+                router.push('/')
+              }}
+              title={demo ? 'Exit demo' : 'Log out'}
+            >
+              <LogOut size={17} />
+              <span>{demo ? 'Exit demo' : 'Log out'}</span>
+            </button>
+          )}
           <div className="profile">
             <Avatar name={user} />
             <span>
@@ -445,6 +723,7 @@ function WorkspaceContent() {
             <button
               className="icon-button mobile-menu"
               aria-label="Open navigation"
+              title="Open navigation"
               onClick={() => setDrawer(true)}
             >
               <Menu size={22} />
@@ -467,16 +746,28 @@ function WorkspaceContent() {
             </label>
             <button
               className="icon-button"
-              aria-label="Notifications"
-              onClick={() => setDialog('notifications')}
+              aria-label={
+                'Notifications' +
+                (notifications.data?.unread ? ' · ' + notifications.data.unread + ' unread' : '')
+              }
+              title="Notifications"
+              onClick={() => {
+                setNotificationFilters(initialNotificationFilters)
+                setDialog('notifications')
+              }}
             >
               <Bell size={19} />
-              {!!notifications.data?.some((n) => !n.read) && <i />}
+              {!!notifications.data?.unread && (
+                <span className="notification-count">
+                  {notifications.data.unread > 99 ? '99+' : notifications.data.unread}
+                </span>
+              )}
             </button>
             {canAddLead && (
               <button
                 className="icon-button quick-add"
                 aria-label="Quick add lead"
+                title="Quick add lead"
                 onClick={() => setDialog('add')}
               >
                 <Plus size={20} />
@@ -486,6 +777,26 @@ function WorkspaceContent() {
           </div>
         </header>
         <main className="app-content">
+          {preview && (
+            <section className="surface campaign-toolbar" aria-label="Client preview">
+              <div className="toolbar">
+                <Eye size={16} />
+                <strong>{user}</strong>
+                <span>{previewEdit ? 'Editing client dashboard' : 'Read-only client preview'}</span>
+              </div>
+              <button
+                className={'button' + (previewEdit ? '' : ' primary')}
+                aria-pressed={previewEdit}
+                onClick={() => {
+                  close()
+                  setPreviewEdit((editing) => !editing)
+                }}
+              >
+                {previewEdit ? <Eye size={15} /> : <Pencil size={15} />}
+                {previewEdit ? 'Done' : 'Edit'}
+              </button>
+            </section>
+          )}
           {workspace?.campaignRestricted && sheets.isSuccess && !campaignSheets.length && (
             <p className="surface campaign-toolbar">Ask your CRM admin for access to a campaign.</p>
           )}
@@ -497,6 +808,7 @@ function WorkspaceContent() {
                     <Sheet size={16} /> Campaign
                   </span>
                   <select
+                    aria-label="Campaign"
                     value={campaignSheetId || ''}
                     onChange={(event) => {
                       setSelectedSheet(event.target.value)
@@ -507,6 +819,9 @@ function WorkspaceContent() {
                     {campaignSheets.map((sheet) => (
                       <option value={sheet._id} key={sheet._id}>
                         {sheet.campaignName || sheet.tabName}
+                        {sheet.campaignName && sheet.tabName && sheet.tabName !== sheet.campaignName
+                          ? ' · ' + sheet.tabName
+                          : ''}
                       </option>
                     ))}
                   </select>
@@ -517,7 +832,7 @@ function WorkspaceContent() {
                       ? 'Last sync ' + new Date(latestSheetSync).toLocaleString()
                       : 'Waiting for first sync'}
                   </small>
-                  {(adminPanel || workspace?.role === 'client') && (
+                  {!preview && (adminPanel || workspace?.role === 'client') && (
                     <button
                       className="button"
                       type="button"
@@ -540,6 +855,7 @@ function WorkspaceContent() {
                   value={range}
                   onChange={(e) => setRange(e.target.value)}
                 >
+                  <option value="all">All dates</option>
                   <option value="1">Today</option>
                   <option value="7">Last 7 days</option>
                   <option value="30">Last 30 days</option>
@@ -576,7 +892,7 @@ function WorkspaceContent() {
                   extra={view === 'Analytics'}
                 />
               ) : (
-                <Empty>Loading workspace metrics…</Empty>
+                <Empty loading>Loading workspace metrics…</Empty>
               )}
               {view === 'Overview' && !campaignSheetId && (
                 <div className="dashboard-grid overview-bottom">
@@ -641,7 +957,7 @@ function WorkspaceContent() {
                   </p>
                 </div>
                 <div className="toolbar">
-                  {view === 'Leads' && (
+                  {view === 'Leads' && !preview && (
                     <button className="button" onClick={() => run(exportLeads)}>
                       Export CSV
                     </button>
@@ -682,7 +998,7 @@ function WorkspaceContent() {
                     <option key={item}>{item}</option>
                   ))}
                 </select>
-                {canManage && (
+                {(canManage || canUseTeam) && (
                   <select
                     aria-label="Assignee filter"
                     value={agent}
@@ -714,22 +1030,33 @@ function WorkspaceContent() {
                   </select>
                 )}
               </div>
+              {batch && view === 'Leads' && (
+                <div className="toolbar">
+                  <strong>Leads from this notification batch</strong>
+                  <button className="button" onClick={() => go('Leads')}>
+                    Show all leads
+                  </button>
+                </div>
+              )}
               {leadQuery.isError ? (
                 <ErrorLine
                   message={leadQuery.error.message}
                   retry={() => void leadQuery.refetch()}
                 />
               ) : !demo && leadQuery.isPending ? (
-                <Empty>Loading leads…</Empty>
+                <Empty loading>Loading leads…</Empty>
               ) : view === 'Pipeline' ? (
                 <>
                   <Pipeline
                     rows={leads}
                     open={open}
-                    move={(id, status) =>
-                      run(() =>
-                        change('/leads/' + id + '/status', 'PATCH', { status }, 'Lead moved'),
-                      )
+                    move={
+                      canEdit
+                        ? (id, status) =>
+                            run(() =>
+                              change('/leads/' + id + '/status', 'PATCH', { status }, 'Lead moved'),
+                            )
+                        : undefined
                     }
                   />
                   {total > leads.length && (
@@ -751,6 +1078,14 @@ function WorkspaceContent() {
                   <LeadTable
                     rows={leads}
                     onOpen={open}
+                    onFollowUp={
+                      canEdit
+                        ? (id) => {
+                            setSelectedLead(id)
+                            setDialog('schedule')
+                          }
+                        : undefined
+                    }
                     selection={canManage ? selection : undefined}
                     onSelect={(id) =>
                       setSelection((current) =>
@@ -830,7 +1165,7 @@ function WorkspaceContent() {
                             {new Date(task.dueAt).toLocaleString()} · {task.priority}
                           </small>
                         </div>
-                        {task.status !== 'completed' && (
+                        {canEdit && task.status !== 'completed' && (
                           <button
                             className="button"
                             onClick={() =>
@@ -861,9 +1196,24 @@ function WorkspaceContent() {
                   <p>Manage campaign sheets and client access for {workspace?.name}.</p>
                 </div>
                 <button className="button" onClick={() => setDialog('workspaces')}>
-                  Manage workspaces
+                  <Settings size={15} /> Workspaces
                 </button>
               </div>
+              {supportCount > 0 && (
+                <section className="surface campaign-toolbar">
+                  <div className="toolbar">
+                    <MessageCircle size={17} />
+                    <strong>
+                      {supportCount === 1
+                        ? '1 client conversation needs a reply'
+                        : supportCount + ' client conversations need a reply'}
+                    </strong>
+                  </div>
+                  <button type="button" className="button" onClick={() => go('Support')}>
+                    <MessageCircle size={15} /> Open support
+                  </button>
+                </section>
+              )}
               <GoogleSheets
                 key={scope}
                 scope={scope}
@@ -879,26 +1229,28 @@ function WorkspaceContent() {
                       className="button"
                       onClick={() => {
                         setClientCampaignIds([])
+                        setClientTabs({})
                         setDialog('grant-client')
                       }}
                     >
-                      Grant workspace access
+                      <KeyRound size={15} /> Grant access
                     </button>
                     <button
                       className="button primary"
                       onClick={() => {
                         setClientCampaignIds([])
+                        setClientTabs({})
                         setDialog('create-client')
                       }}
                     >
-                      Create client account
+                      <UserPlus size={15} /> New client
                     </button>
                   </div>
                 </div>
                 <p>Choose the campaigns each client can see in this workspace.</p>
                 <ul className="row-list">
                   {members
-                    .filter((member) => member.role === 'client')
+                    .filter((member) => member.role === 'client' && !member.clientTeamOwnerId)
                     .map((member) => (
                       <li key={member._id}>
                         <div className="customer">
@@ -914,18 +1266,46 @@ function WorkspaceContent() {
                               ? member.campaignSheetIds.length + ' selected'
                               : 'All campaigns'}
                           </small>
+                          <Link
+                            className="button"
+                            href={clientPreviewLink(scope, member._id)}
+                            target="_blank"
+                            rel="noopener"
+                            aria-label={'Open dashboard for ' + (member.user?.name || 'client')}
+                          >
+                            <ExternalLink size={15} /> Open
+                          </Link>
+                          <button
+                            className="button"
+                            aria-label={'Edit details for ' + (member.user?.name || 'client')}
+                            onClick={() => {
+                              setEditingClient(member)
+                              setDialog('edit-client-profile')
+                            }}
+                          >
+                            <Pencil size={15} /> Edit details
+                          </button>
                           <button
                             className="button"
                             onClick={() => {
                               setEditingClient(member)
                               setClientCampaignIds(member.campaignSheetIds ?? null)
+                              setClientTabs(
+                                Object.fromEntries(
+                                  (member.campaignTabs ?? []).map((rule) => [
+                                    rule.campaignSheetId,
+                                    rule.tabIds,
+                                  ]),
+                                ),
+                              )
                               setDialog('edit-client-access')
                             }}
                           >
-                            Edit campaigns
+                            <SlidersHorizontal size={15} /> Campaigns
                           </button>
                           <button
                             className="button"
+                            aria-label="Remove workspace access"
                             onClick={() => {
                               if (confirm('Remove this client from this workspace?'))
                                 run(() =>
@@ -938,10 +1318,11 @@ function WorkspaceContent() {
                                 )
                             }}
                           >
-                            Remove access
+                            <UserMinus size={15} /> Revoke
                           </button>
                           <button
                             className="button danger"
+                            aria-label="Delete client account"
                             onClick={() => {
                               if (
                                 confirm(
@@ -958,7 +1339,7 @@ function WorkspaceContent() {
                                 )
                             }}
                           >
-                            Delete account
+                            <Trash2 size={15} /> Delete
                           </button>
                         </div>
                       </li>
@@ -966,6 +1347,91 @@ function WorkspaceContent() {
                 </ul>
               </section>
             </>
+          )}
+          {view === 'Team' && canUseTeam && (
+            <>
+              <div className="page-title">
+                <div>
+                  <h1>Team</h1>
+                  <p>
+                    Team members share the dashboard and campaign access. New leads rotate among
+                    eligible team members.
+                  </p>
+                </div>
+                {canCreateTeamMember && (
+                  <button className="button primary" onClick={() => setDialog('team-member')}>
+                    <UserPlus size={16} /> Add team member
+                  </button>
+                )}
+              </div>
+              <section className="surface">
+                {team.isError ? (
+                  <ErrorLine message={team.error.message} retry={() => void team.refetch()} />
+                ) : team.isPending ? (
+                  <Empty loading>Loading team…</Empty>
+                ) : (
+                  <ul className="row-list">
+                    {members.map((member) => (
+                      <li key={member._id}>
+                        <div className="customer">
+                          <Avatar name={member.user?.name || 'Team member'} />
+                          <div>
+                            <strong>{member.user?.name || 'Team member'}</strong>
+                            <small>{member.user?.email}</small>
+                          </div>
+                        </div>
+                        <div className="toolbar">
+                          <span>{member.clientTeamOwnerId ? 'Team member' : 'Team owner'}</span>
+                          {canCreateTeamMember && member.clientTeamOwnerId && (
+                            <label className="toolbar">
+                              <input
+                                type="checkbox"
+                                aria-label={'Lead emails for ' + (member.user?.name || 'teammate')}
+                                checked={
+                                  teamEmailSaving?.id === member._id
+                                    ? teamEmailSaving.enabled
+                                    : member.leadEmailEnabled === true
+                                }
+                                disabled={Boolean(teamEmailSaving)}
+                                onChange={(event) => {
+                                  const leadEmailEnabled = event.target.checked
+                                  setTeamEmailSaving({ id: member._id, enabled: leadEmailEnabled })
+                                  run(async () => {
+                                    try {
+                                      await change(
+                                        '/team/members/' + member._id + '/notifications',
+                                        'PATCH',
+                                        { leadEmailEnabled },
+                                        leadEmailEnabled
+                                          ? 'Team emails enabled'
+                                          : 'Team emails disabled',
+                                      )
+                                    } finally {
+                                      setTeamEmailSaving(undefined)
+                                    }
+                                  })
+                                }}
+                              />
+                              Lead emails
+                            </label>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+          {view === 'Support' && canUseSupport && scope && (
+            <Support
+              key={scope}
+              scope={scope}
+              admin={adminPanel}
+              threads={supportThreads}
+              refresh={state.refreshWorkspace}
+              onSent={() => setSuccess('Message sent.')}
+            />
           )}
           {view === 'Settings' && (
             <>
@@ -995,10 +1461,79 @@ function WorkspaceContent() {
                   </p>
                 )}
               </section>
+              {canUseTeam && (
+                <section className="surface panel">
+                  <h2>Lead email notifications</h2>
+                  {workspace?.teamMember ? (
+                    notificationSettings.isError ? (
+                      <ErrorLine
+                        message={notificationSettings.error.message}
+                        retry={() => void notificationSettings.refetch()}
+                      />
+                    ) : notificationSettings.isSuccess ? (
+                      <p>
+                        {notificationSettings.data.leadEmailEnabled
+                          ? 'You receive summaries for new leads assigned to you.'
+                          : 'Your team owner can enable emails for new leads assigned to you.'}
+                      </p>
+                    ) : (
+                      <Empty loading>Loading email preferences…</Empty>
+                    )
+                  ) : (
+                    <>
+                      <p>
+                        You automatically receive an email summary when new leads sync in the sheets
+                        and tabs you can access.
+                      </p>
+                      <button className="button" onClick={() => go('Team')}>
+                        Manage team emails
+                      </button>
+                    </>
+                  )}
+                </section>
+              )}
             </>
           )}
         </main>
       </div>
+      {dialog === 'team-member' && canCreateTeamMember && (
+        <Dialog title="Create team account" onClose={close}>
+          <ActionForm
+            label="Create account"
+            onSave={async (input) => {
+              await change(
+                '/team/members',
+                'POST',
+                { ...input, leadEmailEnabled: input.leadEmailEnabled === 'on' },
+                'Team account created',
+              )
+              close()
+            }}
+          >
+            <label>
+              Name
+              <input name="name" required maxLength={160} />
+            </label>
+            <label>
+              Email
+              <input name="email" type="email" required autoComplete="off" />
+            </label>
+            <PasswordField
+              label="Password"
+              name="password"
+              required
+              minLength={12}
+              maxLength={128}
+              autoComplete="new-password"
+            />
+            <label className="notification-option">
+              <input type="checkbox" name="leadEmailEnabled" />
+              Email this teammate their newly assigned leads
+            </label>
+            <p>Share the sign-in email and password privately with your teammate.</p>
+          </ActionForm>
+        </Dialog>
+      )}
       {dialog === 'add' && (
         <Dialog title="Add lead" onClose={close}>
           <ActionForm
@@ -1013,7 +1548,7 @@ function WorkspaceContent() {
         </Dialog>
       )}
       {dialog === 'details' && (
-        <Dialog title={row?.name || 'Lead details'} onClose={close}>
+        <Dialog title={row?.name || 'Lead details'} onClose={closeLeadDetails}>
           {details && row ? (
             <>
               <div className="lead-summary">
@@ -1026,17 +1561,22 @@ function WorkspaceContent() {
                 </div>
                 <Status value={row.status} />
               </div>
-              <div className="toolbar">
-                <ContactLinks phone={row.phone} />
-                <button className="button" onClick={() => setDialog('edit')}>
-                  Edit lead
-                </button>
-                <button className="button" onClick={() => setDialog('schedule')}>
-                  Schedule follow-up
-                </button>
-              </div>
+              {canEdit && (
+                <div className="toolbar">
+                  <ContactLinks phone={row.phone} />
+                  <button className="button" onClick={() => setDialog('edit')}>
+                    Edit lead
+                  </button>
+                  <button className="button" onClick={() => setDialog('schedule')}>
+                    Schedule follow-up
+                  </button>
+                </div>
+              )}
               <div className="detail-block">
                 <h3>Lead information</h3>
+                <p>
+                  <strong>Lead received</strong> <LeadTimestamp lead={row} />
+                </p>
                 <p>
                   {row.source}
                   {(row.campaignSheetName || row.campaign) &&
@@ -1103,15 +1643,17 @@ function WorkspaceContent() {
               </div>
               <div className="detail-block">
                 <h3>Notes</h3>
-                <ActionForm
-                  label="Add note"
-                  className="inline-form"
-                  onSave={(input) =>
-                    change('/leads/' + row._id + '/notes', 'POST', input, 'Note added')
-                  }
-                >
-                  <input aria-label="New note" name="text" required placeholder="Add a note…" />
-                </ActionForm>
+                {canEdit && (
+                  <ActionForm
+                    label="Add note"
+                    className="inline-form"
+                    onSave={(input) =>
+                      change('/leads/' + row._id + '/notes', 'POST', input, 'Note added')
+                    }
+                  >
+                    <input aria-label="New note" name="text" required placeholder="Add a note…" />
+                  </ActionForm>
+                )}
                 {details.notes.map((note) => (
                   <p key={note._id}>{note.text}</p>
                 ))}
@@ -1124,7 +1666,7 @@ function WorkspaceContent() {
                       <p>
                         {shortDate(task.dueAt)} · {task.description} · {task.status}
                       </p>
-                      {['pending', 'overdue'].includes(task.status) && (
+                      {canEdit && ['pending', 'overdue'].includes(task.status) && (
                         <div className="toolbar">
                           <button
                             className="button"
@@ -1186,7 +1728,7 @@ function WorkspaceContent() {
               )}
             </>
           ) : (
-            <Empty>
+            <Empty loading={!detailsQuery.isError}>
               {detailsQuery.isError ? detailsQuery.error.message : 'Loading lead details…'}
             </Empty>
           )}
@@ -1209,17 +1751,26 @@ function WorkspaceContent() {
           </ActionForm>
         </Dialog>
       )}
-      {dialog === 'schedule' && row && (
+      {dialog === 'schedule' && (
         <Dialog title="Schedule follow-up" onClose={() => setDialog('details')}>
-          <ActionForm
-            label="Schedule"
-            onSave={async (input) => {
-              await change('/followups', 'POST', saveTask(input, row._id), 'Follow-up scheduled')
-              setDialog('details')
-            }}
-          >
-            <FollowUpFields />
-          </ActionForm>
+          {row ? (
+            <ActionForm
+              label="Schedule"
+              onSave={async (input) => {
+                await change('/followups', 'POST', saveTask(input, row._id), 'Follow-up scheduled')
+                setDialog('details')
+              }}
+            >
+              <FollowUpFields />
+            </ActionForm>
+          ) : detailsQuery.isError ? (
+            <ErrorLine
+              message={detailsQuery.error.message}
+              retry={() => void detailsQuery.refetch()}
+            />
+          ) : (
+            <Empty loading>Loading lead…</Empty>
+          )}
         </Dialog>
       )}
       {dialog === 'reschedule' && rescheduling && (
@@ -1315,6 +1866,34 @@ function WorkspaceContent() {
           )}
         </Dialog>
       )}
+      {adminPanel && dialog === 'edit-client-profile' && editingClient && (
+        <Dialog title="Edit client details" onClose={close}>
+          {clientProfile.isError ? (
+            <ErrorLine
+              message={clientProfile.error.message}
+              retry={() => void clientProfile.refetch()}
+            />
+          ) : clientProfile.data ? (
+            <ActionForm
+              label="Save client details"
+              icon={<Save size={15} />}
+              onSave={async (input) => {
+                await change(
+                  clientProfilePath,
+                  'PATCH',
+                  clientProfileInput(input),
+                  'Client details updated',
+                )
+                close()
+              }}
+            >
+              <ClientProfileFields profile={clientProfile.data} />
+            </ActionForm>
+          ) : (
+            <Empty loading>Loading client details…</Empty>
+          )}
+        </Dialog>
+      )}
       {adminPanel && ['create-client', 'grant-client', 'edit-client-access'].includes(dialog) && (
         <Dialog
           title={
@@ -1335,17 +1914,29 @@ function WorkspaceContent() {
           <ActionForm
             label={
               dialog === 'edit-client-access'
-                ? 'Save campaign access'
+                ? 'Save'
                 : dialog === 'create-client'
-                  ? 'Create account'
-                  : 'Grant access'
+                  ? 'Create'
+                  : 'Grant'
+            }
+            icon={
+              dialog === 'edit-client-access' ? (
+                <Save size={15} />
+              ) : dialog === 'create-client' ? (
+                <UserPlus size={15} />
+              ) : (
+                <KeyRound size={15} />
+              )
             }
             onSave={async (input) => {
+              const campaignTabs = Object.entries(clientTabs)
+                .filter(([id]) => clientCampaignIds?.includes(id))
+                .map(([campaignSheetId, tabIds]) => ({ campaignSheetId, tabIds }))
               if (dialog === 'edit-client-access' && editingClient) {
                 await change(
                   '/team/clients/' + editingClient._id,
                   'PATCH',
-                  { campaignSheetIds: clientCampaignIds },
+                  { campaignSheetIds: clientCampaignIds, campaignTabs },
                   'Campaign access updated',
                 )
                 close()
@@ -1355,42 +1946,24 @@ function WorkspaceContent() {
                 '/team/clients',
                 'POST',
                 {
-                  ...input,
+                  ...(dialog === 'create-client'
+                    ? clientProfileInput(input)
+                    : { email: input.email }),
                   action: dialog === 'create-client' ? 'create' : 'grant',
                   campaignSheetIds: clientCampaignIds,
+                  campaignTabs,
                 },
                 'Client access saved',
               )
               close()
             }}
           >
-            {dialog === 'create-client' && (
+            {dialog === 'create-client' && <ClientProfileFields />}
+            {dialog === 'grant-client' && (
               <label>
-                Client name
-                <input name="name" required maxLength={160} />
-              </label>
-            )}
-            {dialog !== 'edit-client-access' && (
-              <label>
-                Email
+                Primary login email
                 <input name="email" type="email" required />
               </label>
-            )}
-            {dialog === 'create-client' && (
-              <>
-                <label>
-                  Password
-                  <input
-                    name="password"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={12}
-                    maxLength={128}
-                    required
-                  />
-                </label>
-                <p>Share these sign-in details with the client privately.</p>
-              </>
             )}
             <fieldset className="campaign-access">
               <legend>Campaign access</legend>
@@ -1398,7 +1971,10 @@ function WorkspaceContent() {
                 <input
                   type="checkbox"
                   checked={clientCampaignIds === null}
-                  onChange={(event) => setClientCampaignIds(event.target.checked ? null : [])}
+                  onChange={(event) => {
+                    setClientCampaignIds(event.target.checked ? null : [])
+                    setClientTabs({})
+                  }}
                 />
                 All campaigns, including future sheets
               </label>
@@ -1406,21 +1982,63 @@ function WorkspaceContent() {
                 <>
                   {campaignSheets.length ? (
                     campaignSheets.map((sheet) => (
-                      <label key={sheet._id}>
-                        <input
-                          type="checkbox"
-                          checked={clientCampaignIds.includes(sheet._id)}
-                          onChange={(event) => {
-                            const checked = event.target.checked
-                            setClientCampaignIds((ids) =>
-                              checked
-                                ? [...(ids ?? []), sheet._id]
-                                : (ids ?? []).filter((id) => id !== sheet._id),
-                            )
-                          }}
-                        />
-                        {sheet.campaignName || sheet.tabName}
-                      </label>
+                      <div className="campaign-tab-access" key={sheet._id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={clientCampaignIds.includes(sheet._id)}
+                            onChange={(event) => {
+                              const checked = event.target.checked
+                              setClientCampaignIds((ids) =>
+                                checked
+                                  ? [...(ids ?? []), sheet._id]
+                                  : (ids ?? []).filter((id) => id !== sheet._id),
+                              )
+                            }}
+                          />
+                          {sheet.campaignName || sheet.tabName}
+                        </label>
+                        {clientCampaignIds.includes(sheet._id) && !!sheet.tabs?.length && (
+                          <div className="campaign-tab-options">
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={clientTabs[sheet._id] === undefined}
+                                onChange={(event) => {
+                                  const all = event.target.checked
+                                  setClientTabs((current) => {
+                                    const next = { ...current }
+                                    if (all) delete next[sheet._id]
+                                    else
+                                      next[sheet._id] = (sheet.tabs ?? []).map((tab) => tab.sheetId)
+                                    return next
+                                  })
+                                }}
+                              />
+                              All tabs, including future tabs
+                            </label>
+                            {clientTabs[sheet._id] !== undefined &&
+                              sheet.tabs.map((tab) => (
+                                <label key={tab.sheetId}>
+                                  <input
+                                    type="checkbox"
+                                    checked={clientTabs[sheet._id].includes(tab.sheetId)}
+                                    onChange={(event) => {
+                                      const checked = event.target.checked
+                                      setClientTabs((current) => ({
+                                        ...current,
+                                        [sheet._id]: checked
+                                          ? [...current[sheet._id], tab.sheetId]
+                                          : current[sheet._id].filter((id) => id !== tab.sheetId),
+                                      }))
+                                    }}
+                                  />
+                                  {tab.title}
+                                </label>
+                              ))}
+                          </div>
+                        )}
+                      </div>
                     ))
                   ) : (
                     <p>Connect campaign sheets to assign them individually.</p>
@@ -1466,33 +2084,50 @@ function WorkspaceContent() {
         </Dialog>
       )}
       {dialog === 'notifications' && (
-        <Dialog title="Notifications" onClose={close}>
-          {notifications.data?.length ? (
-            <ul className="row-list">
-              {notifications.data.map((item) => (
-                <li key={item._id}>
-                  {item.text}
-                  {!item.read && (
-                    <button
-                      className="text-button"
-                      onClick={() =>
-                        run(() => change('/notifications/' + item._id, 'PATCH', {}, ''))
-                      }
-                    >
-                      Mark read
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <Empty>You’re all caught up.</Empty>
-          )}
+        <NotificationInbox
+          data={notifications.data}
+          filters={notificationFilters}
+          loading={!demo && (notifications.isPending || notifications.isPlaceholderData)}
+          error={notifications.error?.message}
+          busy={notificationBusy}
+          readOnly={Boolean(preview || demo)}
+          close={close}
+          retry={() => void notifications.refetch()}
+          changeFilters={setNotificationFilters}
+          open={(alert) => run(() => openNotification(alert))}
+          mark={(alert) =>
+            run(() => updateNotifications('/' + alert._id, 'PATCH', { read: !alert.read }))
+          }
+          markAll={() => run(() => updateNotifications('/read-all', 'PATCH'))}
+          remove={async (ids) => {
+            try {
+              await updateNotifications('', 'DELETE', { ids })
+            } catch (error) {
+              setToast((error as Error).message)
+              throw error
+            }
+          }}
+          emailSettings={
+            canUseTeam ? () => go(canCreateTeamMember ? 'Team' : 'Settings') : undefined
+          }
+        />
+      )}
+      {dialog === 'notification-detail' && focusedAlert && (
+        <Dialog title="Notification" onClose={() => setDialog('notifications')}>
+          <p>{focusedAlert.text}</p>
+          <time dateTime={focusedAlert.createdAt}>
+            {formatNotificationDate(focusedAlert.createdAt)}
+          </time>
         </Dialog>
       )}
       {dialog === 'help' && (
         <Dialog title="Help" onClose={close}>
           <p>Open Leads to manage contacts and schedule follow-ups.</p>
+          {canUseSupport && (
+            <button className="button" onClick={() => go('Support')}>
+              <MessageCircle size={15} /> Support
+            </button>
+          )}
           {adminPanel && (
             <button className="button" onClick={() => go('Admin panel')}>
               Open admin panel <ChevronDown size={14} />
@@ -1500,9 +2135,17 @@ function WorkspaceContent() {
           )}
         </Dialog>
       )}
-      {toast && (
+      {toast && !success && (
         <div className="toast" role="status">
           {toast}
+        </div>
+      )}
+      {success && (
+        <div
+          className="toast flex max-w-[calc(100vw-2.5rem)] items-center gap-2 !border !border-emerald-200 !bg-emerald-50 !text-emerald-900"
+          role="status"
+        >
+          <CircleCheck size={18} className="shrink-0" /> {success}
         </div>
       )}
     </div>

@@ -27,14 +27,118 @@ const aliases = {
   company: ['company_name', 'company', 'business_name'],
   campaign: ['campaign_name', 'campaign'],
 }
-export function parseSheetRows(values: string[][]) {
-  const [header = [], ...rows] = values
-  const headers = header.map((cell) =>
-    String(cell)
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_'),
+const dateHeaders = [
+  'created_time',
+  'lead_created_time',
+  'lead_created_at',
+  'lead_creation_date',
+  'lead_created_date',
+  'lead_date',
+  'date_of_lead',
+  'lead_received_at',
+  'received_date',
+  'date_received',
+  'submission_date',
+  'submitted_at',
+  'submitted_on',
+  'created_at',
+  'created_date',
+  'creation_date',
+  'submitted_time',
+  'timestamp',
+  'date',
+]
+const headerKey = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+
+function dateOrder(locale?: string) {
+  if (!locale) return undefined
+  try {
+    return new Intl.DateTimeFormat(locale.replaceAll('_', '-'), {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      timeZone: 'UTC',
+    })
+      .formatToParts(new Date(Date.UTC(2020, 10, 23)))
+      .find(({ type }) => type === 'month' || type === 'day')?.type
+  } catch {
+    return undefined
+  }
+}
+
+function calendarDay(value: string, order?: Intl.DateTimeFormatPartTypes) {
+  const text = value.trim()
+  let year: number, month: number, day: number
+  const yearFirst = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=$|[T\s])/.exec(text)
+  const numeric = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?=$|\s)/.exec(text)
+  if (yearFirst) {
+    year = Number(yearFirst[1])
+    month = Number(yearFirst[2])
+    day = Number(yearFirst[3])
+  } else if (numeric) {
+    const [, first, second, yearPart] = numeric.map(Number)
+    year = numeric[3].length === 2 ? 2000 + yearPart : yearPart
+    if (first > 12 || (second <= 12 && order === 'day')) {
+      day = first
+      month = second
+    } else if (second > 12 || order === 'month' || first === second) {
+      month = first
+      day = second
+    } else {
+      return null
+    }
+  } else {
+    return null
+  }
+  if (year < 1900 || year > 9999) return null
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
   )
+    return null
+  return date.toISOString().slice(0, 10)
+}
+
+export function sheetLeadTimestamp(
+  fields: { label: string; value: string }[],
+  order?: Intl.DateTimeFormatPartTypes,
+) {
+  const values = new Map(fields.map(({ label, value }) => [headerKey(label), value]))
+  for (const header of dateHeaders) {
+    const value = values.get(header)
+    if (!value) continue
+    const date = calendarDay(value, order)
+    if (date)
+      return {
+        date,
+        time: value
+          .trim()
+          .match(
+            /(?:T|\s)(\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s?[AP]M)?(?:\s?(?:Z|[+-]\d{2}:?\d{2}))?)/i,
+          )?.[1],
+      }
+  }
+  return null
+}
+
+export function sheetLeadDate(
+  fields: { label: string; value: string }[],
+  order?: Intl.DateTimeFormatPartTypes,
+) {
+  return sheetLeadTimestamp(fields, order)?.date ?? null
+}
+
+export function parseSheetRows(values: string[][], locale?: string) {
+  const [header = [], ...rows] = values
+  const headers = header.map((cell) => headerKey(String(cell)))
+  const order = dateOrder(locale)
   const columns = Object.fromEntries(
     Object.entries(aliases).map(([field, names]) => [
       field,
@@ -59,6 +163,8 @@ export function parseSheetRows(values: string[][]) {
       email: string
       company: string
       campaign: string
+      leadReceivedOn: string | null
+      sheetReceivedTime?: string
       sheetFields: { label: string; value: string }[]
     }
   >()
@@ -81,7 +187,12 @@ export function parseSheetRows(values: string[][]) {
       email ||
       phone ||
       'Unnamed lead'
-    if (!leads.has(externalId))
+    if (!leads.has(externalId)) {
+      const sheetFields = header.flatMap((label, index) => {
+        const value = String(row[index] ?? '').trim()
+        return label && value ? [{ label: String(label), value }] : []
+      })
+      const received = sheetLeadTimestamp(sheetFields, order)
       leads.set(externalId, {
         externalId,
         name: name.slice(0, 160),
@@ -89,11 +200,11 @@ export function parseSheetRows(values: string[][]) {
         email,
         company: read('company').slice(0, 160),
         campaign: read('campaign').slice(0, 160),
-        sheetFields: header.flatMap((label, index) => {
-          const value = String(row[index] ?? '').trim()
-          return label && value ? [{ label: String(label), value }] : []
-        }),
+        sheetFields,
+        leadReceivedOn: received?.date ?? null,
+        sheetReceivedTime: received?.time,
       })
+    }
   }
   return { leads: [...leads.values()], skipped }
 }
@@ -152,20 +263,31 @@ async function googleRead<T>(path: string): Promise<T> {
     return failure(502, 'Google Sheets could not read this tab. Check that it still exists.')
   return response.json() as Promise<T>
 }
-export async function resolveSheet(spreadsheetId: string, sheetId?: number) {
-  type Tab = { properties: { sheetId: number; title: string; index: number } }
-  const { sheets } = await googleRead<{ sheets: Tab[] }>(
-    spreadsheetId + '?fields=sheets(properties(sheetId,title,index))',
-  )
-  const tab = sheets.find(({ properties }) =>
-    sheetId === undefined ? properties.index === 0 : properties.sheetId === sheetId,
-  )
-  return tab?.properties ?? failure(422, 'The linked tab does not exist.')
+export function sheetTabUrl(spreadsheetId: string, sheetId: number) {
+  return 'https://docs.google.com/spreadsheets/d/' + spreadsheetId + '/edit#gid=' + sheetId
 }
-export async function readSheet(spreadsheetId: string, tabName: string) {
-  const range = "'" + tabName.replaceAll("'", "''") + "'"
+
+export async function listSheetTabs(spreadsheetId: string) {
+  type Tab = { properties: { sheetId: number; title: string; index: number } }
+  const { sheets, properties } = await googleRead<{
+    sheets: Tab[]
+    properties?: { locale?: string }
+  }>(spreadsheetId + '?fields=properties(locale),sheets(properties(sheetId,title,index))')
+  return sheets
+    .map((sheet) => ({ ...sheet.properties, locale: properties?.locale }))
+    .sort((first, second) => first.index - second.index)
+}
+
+export async function resolveSheet(spreadsheetId: string, sheetId?: number) {
+  const tabs = await listSheetTabs(spreadsheetId)
+  const tab = sheetId === undefined ? tabs[0] : tabs.find((tab) => tab.sheetId === sheetId)
+  if (!tab) return failure(422, 'The linked tab does not exist.')
+  return tab
+}
+export async function readSheet(spreadsheetId: string, tab: { title: string; locale?: string }) {
+  const range = "'" + tab.title.replaceAll("'", "''") + "'"
   const result = await googleRead<{ values?: string[][] }>(
     spreadsheetId + '/values/' + encodeURIComponent(range) + '?valueRenderOption=FORMATTED_VALUE',
   )
-  return parseSheetRows(result.values ?? [])
+  return parseSheetRows(result.values ?? [], tab.locale)
 }

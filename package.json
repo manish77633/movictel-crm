@@ -1,5 +1,5 @@
 {
-  "name": "relay-crm",
+  "name": "movictel-crm",
   "private": true,
   "workspaces": [
     "frontend",

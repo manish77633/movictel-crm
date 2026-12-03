@@ -1,8 +1,9 @@
 'use client'
+import { PasswordField } from './password-field'
 import Script from 'next/script'
 import { useEffect, useState } from 'react'
 import { Facebook, MessageCircle, Send, Zap } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, apiRequest } from '../lib/api'
 import {
   type Automation,
   type Chat,
@@ -465,16 +466,15 @@ export function Integrations({
               setSignup(false)
             }}
           >
-            <label>
-              Six-digit registration PIN, if required
-              <input
-                name="pin"
-                type="password"
-                inputMode="numeric"
-                pattern="[0-9]{6}"
-                maxLength={6}
-              />
-            </label>
+            <PasswordField
+              label="Six-digit registration PIN"
+              name="pin"
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              autoComplete="off"
+              placeholder="If required"
+            />
           </ActionForm>
         </Dialog>
       )}
@@ -537,9 +537,7 @@ export function Inbox({
   async function download(mediaId: string) {
     setError('')
     try {
-      const result = await fetch('/api/v1/conversations/' + selected + '/media/' + mediaId, {
-        headers: { 'x-workspace-id': scope || '' },
-      })
+      const result = await apiRequest('/conversations/' + selected + '/media/' + mediaId, scope)
       if (!result.ok) throw new Error('The attachment could not be downloaded.')
       const url = URL.createObjectURL(await result.blob())
       const link = document.createElement('a')

@@ -38,7 +38,14 @@ function collection<T extends Record<string, unknown>>(
 }
 export const User = collection(
   'User',
-  { name: String, email: { type: String, unique: true }, password: String, verified: Boolean },
+  {
+    name: String,
+    email: { type: String, unique: true },
+    phone: String,
+    notificationEmails: { type: [String], default: undefined },
+    password: String,
+    verified: Boolean,
+  },
   [],
   false,
 )
@@ -49,13 +56,21 @@ export const Workspace = collection(
     timezone: String,
     archivedAt: Date,
     assignmentCursor: { type: Number, default: 0 },
+    clientAssignmentCursor: { type: Number, default: 0 },
   },
   [],
   false,
 )
 export const Member = collection(
   'WorkspaceMember',
-  { userId: String, role: String, campaignSheetIds: { type: [String], default: undefined } },
+  {
+    userId: String,
+    role: String,
+    clientTeamOwnerId: String,
+    campaignSheetIds: { type: [String], default: undefined },
+    campaignTabs: { type: [fields], default: undefined },
+    leadEmailEnabled: Boolean,
+  },
   [[{ workspaceId: 1, userId: 1 }, { unique: true }]],
 )
 export const Session = collection(
@@ -81,6 +96,10 @@ export const Lead = collection(
     campaign: String,
     campaignSheetId: String,
     campaignSheetName: String,
+    leadReceivedOn: String,
+    sheetReceivedTime: String,
+    receivedAt: Date,
+    sourceTabId: Number,
     sheetFields: [{ label: String, value: String, _id: false }],
     pageId: String,
     formId: String,
@@ -157,21 +176,40 @@ export const Integration = collection(
     ],
   ],
 )
-export const SheetConnection = collection('SheetConnection', {
-  workspaceId: { type: String, required: true, index: true },
-  spreadsheetId: { type: String, required: true, unique: true },
-  sheetId: { type: Number, required: true },
-  tabName: String,
-  campaignName: String,
-  legacyIds: Boolean,
-  lastAttemptAt: Date,
-  lastSyncAt: Date,
-  lastImported: Number,
-  skipped: Number,
-  error: String,
-  leaseUntil: Date,
-})
+export const SheetConnection = collection(
+  'SheetConnection',
+  {
+    workspaceId: { type: String, required: true, index: true },
+    spreadsheetId: { type: String, required: true },
+    sheetId: { type: Number, required: true },
+    tabName: String,
+    campaignName: String,
+    clientAssignmentCursor: { type: Number, default: 0 },
+    legacyIds: Boolean,
+    importGeneration: String,
+    tabSelections: {
+      type: [{ sheetId: Number, title: String, generation: String, _id: false }],
+      default: undefined,
+    },
+    tabRevision: String,
+    lastAttemptAt: Date,
+    lastSyncAt: Date,
+    lastImported: Number,
+    lastChangedAt: Date,
+    lastChangeImported: Number,
+    lastChangeUpdated: Number,
+    skipped: Number,
+    error: String,
+    leaseUntil: Date,
+  },
+  [[{ workspaceId: 1, spreadsheetId: 1, sheetId: 1, campaignName: 1 }, { unique: true }]],
+)
 SheetConnection.schema.set('autoIndex', false)
+export const SupportMessage = collection(
+  'SupportMessage',
+  { clientId: String, authorId: String, sender: String, text: String },
+  [[{ workspaceId: 1, clientId: 1, createdAt: -1, _id: -1 }]],
+)
 export const FacebookPage = collection(
   'FacebookPage',
   { externalId: String, name: String, credential: { type: String, select: false } },
@@ -269,12 +307,41 @@ export const Execution = collection(
 )
 export const Notification = collection(
   'Notification',
-  { userId: String, leadId: String, text: String, read: Boolean, eventKey: String },
+  {
+    userId: String,
+    leadId: String,
+    text: String,
+    read: Boolean,
+    eventKey: String,
+    batchId: String,
+  },
   [
+    [{ workspaceId: 1, userId: 1, createdAt: -1 }],
+    [{ workspaceId: 1, userId: 1, batchId: 1 }],
     [
       { workspaceId: 1, eventKey: 1 },
       { unique: true, partialFilterExpression: { eventKey: { $type: 'string' } } },
     ],
+  ],
+)
+export const LeadDigest = collection(
+  'LeadDigest',
+  {
+    batchId: String,
+    userId: String,
+    leadIds: [String],
+    deliveredEmails: [String],
+    failedEmails: [String],
+    availableAt: Date,
+    status: String,
+    attempts: Number,
+    expiresAt: Date,
+  },
+  [
+    [{ workspaceId: 1, batchId: 1, userId: 1 }, { unique: true }],
+    [{ status: 1, availableAt: 1 }],
+    [{ batchId: 1, status: 1 }],
+    [{ expiresAt: 1 }, { expireAfterSeconds: 0 }],
   ],
 )
 export const Invitation = collection(
@@ -294,6 +361,7 @@ export const models = [
   FollowUp,
   Integration,
   SheetConnection,
+  SupportMessage,
   FacebookPage,
   FacebookForm,
   WebhookEvent,
@@ -303,5 +371,6 @@ export const models = [
   Automation,
   Execution,
   Notification,
+  LeadDigest,
   Invitation,
 ]

@@ -1,17 +1,57 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
+import { randomUUID } from 'node:crypto'
+import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
+import { clientAssignees } from './client-assignment.js'
+import { campaignTabRules } from './campaign-access.js'
 import { setTimeout } from 'node:timers/promises'
 import { z } from 'zod'
 import { env } from './config.js'
 import { FollowUp, Lead, Member, SheetConnection, User } from './models.js'
 import { failure, manager, publish } from './runtime.js'
-import { parseSheetLink, readSheet, resolveSheet } from './google-sheets.js'
+import {
+  listSheetTabs,
+  parseSheetLink,
+  readSheet,
+  resolveSheet,
+  sheetLeadTimestamp,
+  sheetTabUrl,
+} from './google-sheets.js'
 import { id } from './validation.js'
 
 export const sheetSources = Router()
 export const sheetCampaigns = Router()
 export const sheetSyncInterval = 5 * 60_000
 const source = 'Google Sheets'
+type Connection = InstanceType<typeof SheetConnection>
+type SelectedTab = { sheetId: number; title: string; generation?: string }
+type ImportResult = { imported: number; updated: number; skipped: number }
+type TabData = { entry: SelectedTab } & Awaited<ReturnType<typeof readSheet>>
+
+export function selectedTabs(row: {
+  tabSelections?: unknown[]
+  sheetId?: number
+  tabName?: string
+}): SelectedTab[] {
+  return (
+    (row.tabSelections as SelectedTab[] | undefined)?.map(({ sheetId, title, generation }) => ({
+      sheetId,
+      title,
+      generation,
+    })) ??
+    (row.sheetId === undefined ? [] : [{ sheetId: row.sheetId, title: row.tabName || 'Sheet' }])
+  )
+}
+
+function changeSummary({ imported, updated }: ImportResult, now: Date) {
+  return imported || updated
+    ? { lastChangedAt: now, lastChangeImported: imported, lastChangeUpdated: updated }
+    : {}
+}
+
+function importResponse({ imported, updated, skipped }: ImportResult) {
+  return { imported, skipped, ...(updated > 0 && { updated }) }
+}
 
 export function sheetAdminEmails() {
   return (env.GOOGLE_SHEETS_ADMIN_EMAILS || '')
@@ -28,20 +68,23 @@ export async function isSheetAdmin(userId: string) {
   )
 }
 export async function prepareSheetConnections() {
-  // Older deployments enforced a single connection using this unique index.
+  // Older deployments limited connections by workspace or by spreadsheet.
   const indexes = await SheetConnection.collection.indexes().catch((error) => {
     if (error.code === 26) return []
     throw error
   })
-  const legacyIndex = indexes.find(
-    (index) => index.unique && index.key.workspaceId === 1 && Object.keys(index.key).length === 1,
-  )
-  if (legacyIndex?.name) {
-    await SheetConnection.collection.dropIndex(legacyIndex.name).catch((error) => {
+  for (const index of indexes) {
+    if (
+      !index.name ||
+      !index.unique ||
+      Object.keys(index.key).length !== 1 ||
+      (index.key.workspaceId !== 1 && index.key.spreadsheetId !== 1)
+    )
+      continue
+    await SheetConnection.collection.dropIndex(index.name).catch((error) => {
       if (error.code !== 27) throw error
     })
   }
-  await SheetConnection.createIndexes()
   for await (const row of SheetConnection.find({ campaignName: { $exists: false } }).cursor()) {
     const campaignName = row.tabName || 'Google Sheets'
     await Lead.updateMany(
@@ -51,6 +94,96 @@ export async function prepareSheetConnections() {
     )
     await SheetConnection.updateOne({ _id: row._id }, { $set: { campaignName, legacyIds: true } })
   }
+  await SheetConnection.createIndexes()
+  for await (const sheet of SheetConnection.find({ sheetId: { $type: 'number' } })
+    .select('sheetId workspaceId')
+    .cursor()) {
+    await Lead.updateMany(
+      {
+        workspaceId: sheet.workspaceId,
+        source,
+        campaignSheetId: sheet.id,
+        sourceTabId: null,
+        archivedAt: null,
+      },
+      { $set: { sourceTabId: sheet.sheetId } },
+      { timestamps: false },
+    )
+  }
+  await Lead.find({ source, archivedAt: null, sheetReceivedTime: { $exists: false } })
+    .select('sheetFields leadReceivedOn')
+    .lean<
+      {
+        _id: mongoose.Types.ObjectId
+        leadReceivedOn?: string
+        sheetFields?: { label: string; value: string }[]
+      }[]
+    >()
+    .cursor()
+    .eachAsync(
+      async (rows) => {
+        await Lead.bulkWrite(
+          rows.map((row) => {
+            const fields = row.sheetFields ?? []
+            const timestamp =
+              sheetLeadTimestamp(fields) ??
+              ['day', 'month']
+                .map((order) => sheetLeadTimestamp(fields, order as 'day' | 'month'))
+                .find((value) => value?.date === row.leadReceivedOn)
+            return {
+              updateOne: {
+                filter: { _id: row._id, sheetReceivedTime: { $exists: false } },
+                update: {
+                  $set: {
+                    leadReceivedOn: row.leadReceivedOn ?? timestamp?.date ?? '',
+                    sheetReceivedTime: timestamp?.time ?? '',
+                  },
+                },
+                timestamps: false,
+              },
+            }
+          }),
+          { ordered: false },
+        )
+      },
+      { batchSize: 250 },
+    )
+}
+
+function sheetLink(url: string) {
+  try {
+    return parseSheetLink(url)
+  } catch {
+    return failure(400, 'Paste a valid Google Sheets link.')
+  }
+}
+
+async function archiveCampaignLeads(
+  workspaceId: string,
+  campaignSheetId: string,
+  session: mongoose.ClientSession,
+  tabs?: { removed: number[]; original?: number },
+) {
+  const filter = {
+    workspaceId,
+    campaignSheetId,
+    archivedAt: null,
+    ...(tabs && {
+      $or: [
+        { sourceTabId: { $in: tabs.removed } },
+        ...(tabs.original !== undefined && tabs.removed.includes(tabs.original)
+          ? [{ sourceTabId: null }]
+          : []),
+      ],
+    }),
+  }
+  const leadIds = await Lead.distinct('_id', filter).session(session)
+  await Lead.updateMany(filter, { $set: { archivedAt: new Date() } }, { session })
+  await FollowUp.updateMany(
+    { workspaceId, leadId: { $in: leadIds.map(String) }, status: 'pending' },
+    { $set: { status: 'cancelled' } },
+    { session },
+  )
 }
 
 sheetCampaigns.get('/', async (req, res) => {
@@ -58,10 +191,29 @@ sheetCampaigns.get('/', async (req, res) => {
     workspaceId: req.workspaceId,
     ...(req.campaignSheetIds && { _id: { $in: req.campaignSheetIds } }),
   })
-    .select('campaignName tabName lastSyncAt')
+    .select(
+      'campaignName tabName sheetId tabSelections lastSyncAt lastChangedAt lastChangeImported lastChangeUpdated',
+    )
     .sort('createdAt')
     .lean()
-  res.json(rows)
+  const rules = campaignTabRules(req.campaignTabs)
+  res.json(
+    rows.map(({ sheetId, tabSelections, ...row }) => {
+      const rule = rules.find((rule) => rule.campaignSheetId === String(row._id))
+      const tabs = selectedTabs({ ...row, sheetId, tabSelections })
+        .filter((tab) => !rule || rule.tabIds.includes(tab.sheetId))
+        .map(({ sheetId, title }) => ({ sheetId, title }))
+      return rule
+        ? {
+            _id: row._id,
+            campaignName: row.campaignName,
+            tabName: tabTitle(tabs),
+            lastSyncAt: row.lastSyncAt,
+            tabs,
+          }
+        : { ...row, tabs }
+    }),
+  )
 })
 
 sheetSources.post('/sync', async (req, res) => {
@@ -86,7 +238,7 @@ sheetSources.post('/sync', async (req, res) => {
     .select('_id campaignName')
     .lean()
   if (!rows.length) return failure(404, 'No campaign sheet is connected here.')
-  const sync = await syncSheetRows(rows, req.workspaceId)
+  const sync = await syncSheetRows(rows, req.workspaceId, campaignTabRules(req.campaignTabs))
   res.json(sync)
 })
 
@@ -98,37 +250,239 @@ sheetSources.use(async (req, _res, next) => {
 })
 sheetSources.get('/', async (req, res) => {
   const connections = await SheetConnection.find({ workspaceId: req.workspaceId })
-    .select('-leaseUntil -legacyIds')
+    .select('-leaseUntil -legacyIds -importGeneration')
     .sort('createdAt')
     .lean()
-  res.json({ viewerEmail: env.GOOGLE_SHEETS_CLIENT_EMAIL || '', connections })
+  res.json({
+    viewerEmail: env.GOOGLE_SHEETS_CLIENT_EMAIL || '',
+    connections: connections.map(({ tabSelections, ...row }) => {
+      const tabs = selectedTabs({ ...row, tabSelections })
+      return {
+        ...row,
+        tabs: tabs.map(({ sheetId, title }) => ({ sheetId, title })),
+        url:
+          row.spreadsheetId && tabs.length
+            ? sheetTabUrl(row.spreadsheetId, tabs[0].sheetId)
+            : undefined,
+      }
+    }),
+  })
+})
+sheetSources.post('/tabs', async (req, res) => {
+  const { url } = z.object({ url: z.string().trim().min(1).max(1000) }).parse(req.body)
+  const { spreadsheetId, sheetId } = sheetLink(url)
+  const tabs = await listSheetTabs(spreadsheetId)
+  res.json({
+    preferredSheetId: sheetId,
+    tabs: tabs.map((tab) => ({
+      sheetId: tab.sheetId,
+      title: tab.title,
+      url: sheetTabUrl(spreadsheetId, tab.sheetId),
+    })),
+  })
 })
 sheetSources.post('/', async (req, res) => {
-  const { url, campaignName } = z
+  const { url, campaignName, importNow } = z
     .object({
       url: z.string().trim().min(1).max(1000),
       campaignName: z.string().trim().min(1).max(160).optional(),
+      importNow: z.boolean().optional(),
     })
     .parse(req.body)
-  const parsed = (() => {
-    try {
-      return parseSheetLink(url)
-    } catch {
-      return failure(400, 'Paste a valid Google Sheets link.')
-    }
-  })()
-  if (await SheetConnection.exists({ spreadsheetId: parsed.spreadsheetId }))
-    return failure(409, 'This spreadsheet already has a connection.')
+  const parsed = sheetLink(url)
   const tab = await resolveSheet(parsed.spreadsheetId, parsed.sheetId)
-  await readSheet(parsed.spreadsheetId, tab.title)
-  const row = await SheetConnection.create({
+  const connection = {
     workspaceId: req.workspaceId,
     spreadsheetId: parsed.spreadsheetId,
     sheetId: tab.sheetId,
-    tabName: tab.title,
     campaignName: campaignName || tab.title,
-  })
+  }
+  if (await SheetConnection.exists(connection))
+    return failure(409, 'This campaign already uses this tab.')
+  const data = await readSheet(parsed.spreadsheetId, tab)
+  const settings = { ...connection, tabName: tab.title }
+  const row = importNow
+    ? await mongoose.connection.transaction(async (session) => {
+        const now = new Date()
+        const [created] = await SheetConnection.create(
+          [
+            {
+              ...settings,
+              lastAttemptAt: now,
+              lastSyncAt: now,
+              lastImported: data.leads.length,
+              skipped: data.skipped,
+            },
+          ],
+          { session },
+        )
+        const counts = await writeSheetLeads(created, tab, data.leads, now, session)
+        if (counts.imported)
+          await created.updateOne(changeSummary({ ...counts, skipped: data.skipped }, now), {
+            session,
+          })
+        return created
+      })
+    : await SheetConnection.create(settings)
+  if (importNow) publish(req.workspaceId)
   res.status(201).json({ id: row.id })
+})
+
+function tabTitle(tabs: SelectedTab[]) {
+  if (!tabs.length) return 'No tabs assigned'
+  return tabs.length === 1 ? tabs[0].title : tabs[0].title + ' +' + (tabs.length - 1)
+}
+
+function unlocked() {
+  return [{ leaseUntil: null }, { leaseUntil: { $lte: new Date() } }]
+}
+
+sheetSources.patch('/:id/tabs', async (req, res) => {
+  const campaignSheetId = id.parse(req.params.id)
+  const { sheetIds, revision } = z
+    .object({
+      sheetIds: z.array(z.number().int().nonnegative()).min(1).max(500),
+      revision: id.nullable(),
+    })
+    .parse(req.body)
+  const current = await SheetConnection.findOne({
+    _id: campaignSheetId,
+    workspaceId: req.workspaceId,
+  })
+  if (!current?.spreadsheetId) return failure(404, 'Campaign sheet not found.')
+  if ((current.tabRevision ?? null) !== revision)
+    return failure(409, 'These tabs changed. Refresh the campaign and try again.')
+  const available = await listSheetTabs(current.spreadsheetId)
+  const previous = selectedTabs(current)
+  const selected = new Set(sheetIds)
+  const next: SelectedTab[] = []
+  const added: TabData[] = []
+  for (const sheetId of selected) {
+    const existing = previous.find((tab) => tab.sheetId === sheetId)
+    const tab = available.find((item) => item.sheetId === sheetId)
+    if (existing) {
+      next.push({ ...existing, title: tab?.title ?? existing.title })
+    } else {
+      if (!tab) return failure(422, 'One of the selected tabs no longer exists.')
+      const entry = {
+        sheetId,
+        title: tab.title,
+        generation: new mongoose.Types.ObjectId().toString(),
+      }
+      next.push(entry)
+      added.push({ entry, ...(await readSheet(current.spreadsheetId, tab)) })
+    }
+  }
+  const removed = previous.filter((tab) => !selected.has(tab.sheetId)).map((tab) => tab.sheetId)
+  const now = new Date()
+  const totals = await mongoose.connection.transaction(async (session) => {
+    const row = await SheetConnection.findOneAndUpdate(
+      {
+        _id: current._id,
+        tabRevision: revision,
+        importGeneration: current.importGeneration ?? null,
+        $or: unlocked(),
+      },
+      {
+        $set: {
+          tabSelections: next,
+          tabRevision: new mongoose.Types.ObjectId().toString(),
+          tabName: tabTitle(next),
+        },
+      },
+      { new: true, session },
+    )
+    if (!row) return failure(409, 'The campaign changed or is syncing. Refresh and try again.')
+    if (removed.length) {
+      await removeTabGrants(req.workspaceId, campaignSheetId, session, removed)
+      await archiveCampaignLeads(req.workspaceId, campaignSheetId, session, {
+        removed,
+        original: current.sheetId,
+      })
+    }
+    const result: ImportResult = { imported: 0, updated: 0, skipped: 0 }
+    for (const { entry, leads, skipped } of added) {
+      const counts = await writeSheetLeads(row, entry, leads, now, session)
+      result.imported += counts.imported
+      result.updated += counts.updated
+      result.skipped += skipped
+    }
+    if (added.length) {
+      await row.updateOne(
+        {
+          $set: {
+            lastSyncAt: now,
+            lastImported: result.imported,
+            skipped: result.skipped,
+            ...changeSummary(result, now),
+          },
+        },
+        { session },
+      )
+    }
+    return result
+  })
+  publish(req.workspaceId)
+  res.json(importResponse(totals))
+})
+
+sheetSources.patch('/:id', async (req, res) => {
+  const campaignSheetId = id.parse(req.params.id)
+  const { url } = z.object({ url: z.string().trim().min(1).max(1000) }).parse(req.body)
+  const current = await SheetConnection.findOne({
+    _id: campaignSheetId,
+    workspaceId: req.workspaceId,
+  })
+  if (!current) return failure(404, 'Campaign sheet not found.')
+  const { spreadsheetId, sheetId } = sheetLink(url)
+  const tab = await resolveSheet(spreadsheetId, sheetId)
+  if (
+    current.spreadsheetId === spreadsheetId &&
+    selectedTabs(current).some(({ sheetId }) => sheetId === tab.sheetId)
+  )
+    return failure(400, 'Choose a different Google Sheets tab.')
+  const data = await readSheet(spreadsheetId, tab)
+  const now = new Date()
+  const importGeneration = new mongoose.Types.ObjectId().toString()
+  const result = await mongoose.connection.transaction(async (session) => {
+    const row = await SheetConnection.findOneAndUpdate(
+      {
+        _id: current._id,
+        workspaceId: req.workspaceId,
+        importGeneration: current.importGeneration ?? null,
+        tabRevision: current.tabRevision ?? null,
+        $or: [{ leaseUntil: null }, { leaseUntil: { $lte: new Date() } }],
+      },
+      {
+        $set: {
+          spreadsheetId,
+          sheetId: tab.sheetId,
+          tabName: tab.title,
+          importGeneration,
+          tabRevision: importGeneration,
+          lastAttemptAt: now,
+          lastSyncAt: now,
+          lastImported: data.leads.length,
+          skipped: data.skipped,
+        },
+        $unset: { error: 1, legacyIds: 1, leaseUntil: 1, tabSelections: 1 },
+      },
+      { new: true, session },
+    )
+    if (!row)
+      return failure(409, 'The campaign changed or is currently syncing. Refresh and try again.')
+    await archiveCampaignLeads(req.workspaceId, campaignSheetId, session)
+    if (row.spreadsheetId !== current.spreadsheetId || row.sheetId !== current.sheetId)
+      await removeTabGrants(req.workspaceId, campaignSheetId, session)
+    const counts = {
+      ...(await writeSheetLeads(row, tab, data.leads, now, session)),
+      skipped: data.skipped,
+    }
+    if (counts.imported) await row.updateOne(changeSummary(counts, now), { session })
+    return counts
+  })
+  publish(req.workspaceId)
+  res.json(importResponse(result))
 })
 
 sheetSources.delete('/:id', async (req, res) => {
@@ -144,41 +498,52 @@ sheetSources.delete('/:id', async (req, res) => {
     )
     if (!row)
       return failure(409, 'The sheet was removed or is currently syncing. Refresh and try again.')
-    const leadIds = await Lead.distinct('_id', {
-      workspaceId: req.workspaceId,
-      campaignSheetId,
-    }).session(session)
-    await Lead.updateMany(
-      { workspaceId: req.workspaceId, campaignSheetId, archivedAt: null },
-      { $set: { archivedAt: new Date() } },
-      { session },
-    )
-    await FollowUp.updateMany(
-      { workspaceId: req.workspaceId, leadId: { $in: leadIds.map(String) }, status: 'pending' },
-      { $set: { status: 'cancelled' } },
-      { session },
-    )
+    await archiveCampaignLeads(req.workspaceId, campaignSheetId, session)
     await Member.updateMany(
       { workspaceId: req.workspaceId, campaignSheetIds: campaignSheetId },
-      { $pull: { campaignSheetIds: campaignSheetId } },
+      { $pull: { campaignSheetIds: campaignSheetId, campaignTabs: { campaignSheetId } } },
       { session },
     )
   })
   publish(req.workspaceId)
   res.json({ ok: true })
 })
+async function removeTabGrants(
+  workspaceId: string,
+  campaignSheetId: string,
+  session: mongoose.ClientSession,
+  removed?: number[],
+) {
+  await Member.updateMany(
+    { workspaceId, 'campaignTabs.campaignSheetId': campaignSheetId },
+    removed
+      ? { $pull: { 'campaignTabs.$[rule].tabIds': { $in: removed } } }
+      : { $set: { 'campaignTabs.$[rule].tabIds': [] } },
+    { session, arrayFilters: [{ 'rule.campaignSheetId': campaignSheetId }] },
+  )
+}
+
 async function syncSheetRows(
   rows: { _id: mongoose.Types.ObjectId; campaignName?: string }[],
   workspaceId: string,
+  rules: ReturnType<typeof campaignTabRules>,
 ) {
-  let imported = 0,
-    skipped = 0
+  const batchId = randomUUID()
+  const totals: ImportResult = { imported: 0, updated: 0, skipped: 0 }
   const issues: string[] = []
   for (const row of rows) {
     try {
-      const result = await importSheet(workspaceId, String(row._id))
-      imported += result.imported
-      skipped += result.skipped
+      const id = String(row._id)
+      const result = await importSheet(
+        workspaceId,
+        id,
+        undefined,
+        batchId,
+        rules.find((rule) => rule.campaignSheetId === id)?.tabIds,
+      )
+      totals.imported += result.imported
+      totals.updated += result.updated
+      totals.skipped += result.skipped
     } catch (error) {
       const campaign = row.campaignName || 'Google Sheets'
       if (error instanceof Error && 'status' in error && error.status === 409) {
@@ -188,30 +553,42 @@ async function syncSheetRows(
       }
     }
   }
-  return { imported, skipped, ...(issues.length && { issues }) }
+  await releaseLeadDigests(batchId)
+  return { ...importResponse(totals), ...(issues.length > 0 && { issues }) }
 }
 
 export async function syncDueSheets(
   onError: (message: string) => void,
   due = new Date(Date.now() - sheetSyncInterval),
 ) {
-  for await (const row of SheetConnection.find({
-    $or: [{ lastAttemptAt: null }, { lastAttemptAt: { $lte: due } }],
-  })
-    .select('workspaceId')
-    .sort('lastAttemptAt')
-    .cursor()) {
-    try {
-      await importSheet(row.workspaceId, row.id, due)
-    } catch (error) {
-      if (!(error instanceof Error && 'status' in error && error.status === 409))
-        onError('Google Sheets sync failed for connection ' + row.id)
+  const batchId = randomUUID()
+  try {
+    for await (const row of SheetConnection.find({
+      $or: [{ lastAttemptAt: null }, { lastAttemptAt: { $lte: due } }],
+    })
+      .select('workspaceId')
+      .sort('lastAttemptAt')
+      .cursor()) {
+      try {
+        await importSheet(row.workspaceId, row.id, due, batchId)
+      } catch (error) {
+        if (!(error instanceof Error && 'status' in error && error.status === 409))
+          onError('Google Sheets sync failed for connection ' + row.id)
+      }
+      await setTimeout(2500)
     }
-    await setTimeout(2500)
+  } finally {
+    await releaseLeadDigests(batchId)
   }
 }
 
-export async function importSheet(workspaceId: string, campaignSheetId: string, due?: Date) {
+export async function importSheet(
+  workspaceId: string,
+  campaignSheetId: string,
+  due?: Date,
+  batchId?: string,
+  visibleTabIds?: number[],
+) {
   const now = new Date()
   const leaseUntil = new Date(now.getTime() + 10 * 60_000)
   const row = await SheetConnection.findOneAndUpdate(
@@ -226,53 +603,59 @@ export async function importSheet(workspaceId: string, campaignSheetId: string, 
   )
   if (!row) return failure(409, 'Connect a sheet or wait for the current sync to finish.')
   const lease = { _id: row._id, leaseUntil }
-  let imported = 0
   try {
-    const tab = await resolveSheet(row.spreadsheetId!, row.sheetId!)
-    const { leads, skipped } = await readSheet(row.spreadsheetId!, tab.title)
-    for (let offset = 0; offset < leads.length; offset += 500) {
-      const result = await Lead.bulkWrite(
-        leads.slice(offset, offset + 500).map((lead) => ({
-          updateOne: {
-            filter: {
-              workspaceId,
-              source,
-              campaignSheetId: row.id,
-              externalId: row.legacyIds ? lead.externalId : row.id + ':' + lead.externalId,
-            },
-            update: {
-              $set: { sheetFields: lead.sheetFields },
-              $setOnInsert: {
-                name: lead.name,
-                phone: lead.phone,
-                email: lead.email,
-                company: lead.company,
-                campaign: lead.campaign,
-                externalId: row.legacyIds ? lead.externalId : row.id + ':' + lead.externalId,
-                campaignSheetId: row.id,
-                campaignSheetName: row.campaignName || tab.title,
-                workspaceId,
-                source,
-                status: 'New',
-                consent: 'unknown',
-                createdAt: now,
-                updatedAt: now,
-              },
-            },
-            upsert: true,
-            timestamps: false,
-          },
-        })),
-        { ordered: false },
-      )
-      imported += result.upsertedCount
+    const available = await listSheetTabs(row.spreadsheetId!)
+    const selected = selectedTabs(row)
+    const sheets: TabData[] = []
+    if (!selected.length) return failure(422, 'Choose a tab for this campaign.')
+    for (const entry of selected) {
+      const tab = available.find((item) => item.sheetId === entry.sheetId)
+      if (!tab) return failure(422, 'A selected tab no longer exists. Update the campaign tabs.')
+      sheets.push({
+        entry: { ...entry, title: tab.title },
+        ...(await readSheet(row.spreadsheetId!, tab)),
+      })
     }
-    await SheetConnection.updateOne(lease, {
-      $set: { lastSyncAt: new Date(), tabName: tab.title, lastImported: imported, skipped },
-      $unset: { error: 1, leaseUntil: 1 },
+    const totals = await mongoose.connection.transaction(async (session) => {
+      const result = await SheetConnection.updateOne(
+        lease,
+        { $unset: { leaseUntil: 1 } },
+        { session },
+      )
+      if (!result.matchedCount) return failure(409, 'The sheet connection changed. Retry the sync.')
+      const counts: ImportResult = { imported: 0, updated: 0, skipped: 0 }
+      const visible: ImportResult = { imported: 0, updated: 0, skipped: 0 }
+      for (const { entry, leads, skipped } of sheets) {
+        const result = await writeSheetLeads(row, entry, leads, now, session, batchId)
+        counts.imported += result.imported
+        counts.updated += result.updated
+        counts.skipped += skipped
+        if (!visibleTabIds || visibleTabIds.includes(entry.sheetId)) {
+          visible.imported += result.imported
+          visible.updated += result.updated
+          visible.skipped += skipped
+        }
+      }
+      const tabs = sheets.map(({ entry }) => entry)
+      await SheetConnection.updateOne(
+        { _id: row._id },
+        {
+          $set: {
+            lastSyncAt: new Date(),
+            tabName: tabTitle(tabs),
+            ...(row.tabSelections && { tabSelections: tabs }),
+            lastImported: counts.imported,
+            skipped: counts.skipped,
+            ...changeSummary(counts, now),
+          },
+          $unset: { error: 1 },
+        },
+        { session },
+      )
+      return visible
     })
     publish(workspaceId)
-    return { imported, skipped }
+    return totals
   } catch (error) {
     const known = error instanceof Error && 'status' in error
     await SheetConnection.updateOne(lease, {
@@ -283,4 +666,97 @@ export async function importSheet(workspaceId: string, campaignSheetId: string, 
     })
     throw error
   }
+}
+
+async function writeSheetLeads(
+  row: Connection,
+  tab: SelectedTab,
+  leads: Awaited<ReturnType<typeof readSheet>>['leads'],
+  now: Date,
+  session: mongoose.ClientSession,
+  batchId?: string,
+) {
+  const prefix =
+    row.legacyIds && !tab.generation
+      ? ''
+      : [row.id, tab.generation || row.importGeneration].filter(Boolean).join(':') + ':'
+  let imported = 0
+  let updated = 0
+  for (let offset = 0; offset < leads.length; offset += 500) {
+    const result = await Lead.bulkWrite(
+      leads.slice(offset, offset + 500).map((lead) => ({
+        updateOne: {
+          filter: {
+            workspaceId: row.workspaceId,
+            source,
+            campaignSheetId: row.id,
+            externalId: prefix + lead.externalId,
+          },
+          update: {
+            $set: {
+              sheetFields: lead.sheetFields,
+              leadReceivedOn: lead.leadReceivedOn ?? '',
+              sheetReceivedTime: lead.sheetReceivedTime ?? '',
+            },
+            $setOnInsert: {
+              name: lead.name,
+              phone: lead.phone,
+              email: lead.email,
+              company: lead.company,
+              campaign: lead.campaign,
+              campaignSheetName: row.campaignName || row.tabName,
+              sourceTabId: tab.sheetId,
+              status: 'New',
+              consent: 'unknown',
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          upsert: true,
+          timestamps: false,
+        },
+      })),
+      { ordered: false, session },
+    )
+    const inserted = Object.entries(result.upsertedIds).sort(([a], [b]) => Number(a) - Number(b))
+    const insertedIds = inserted.map(([, id]) => id)
+    const assignees = await clientAssignees(
+      row.workspaceId,
+      row.id,
+      inserted.length,
+      session,
+      tab.sheetId,
+    )
+    if (assignees.length) {
+      await Lead.bulkWrite(
+        insertedIds.map((leadId, index) => ({
+          updateOne: {
+            filter: { _id: leadId },
+            update: { $set: { assignedTo: assignees[index] } },
+            timestamps: false,
+          },
+        })),
+        { session },
+      )
+    }
+    if (batchId && inserted.length) {
+      await queueLeadAlerts(
+        row.workspaceId,
+        batchId,
+        row.id,
+        tab.sheetId,
+        row.campaignName || 'Google Sheets',
+        tab.title,
+        inserted.map(([index, leadId], position) => ({
+          id: String(leadId),
+          name: leads[offset + Number(index)].name,
+          assignedTo: assignees[position],
+        })),
+        session,
+      )
+    }
+    imported += result.upsertedCount
+    updated += result.modifiedCount
+  }
+  return { imported, updated }
 }

@@ -13,6 +13,8 @@ import {
 import { cookie, required } from './config.js'
 import { createHmac } from 'node:crypto'
 import { equal } from './security.js'
+import { campaignTabRules } from './campaign-access.js'
+import { sessionCookieName, sessionSlotHeader, validSessionSlot } from './session-slot.js'
 
 export type Role = 'owner' | 'admin' | 'client' | 'agent'
 declare module 'express-serve-static-core' {
@@ -21,6 +23,9 @@ declare module 'express-serve-static-core' {
     workspaceId: string
     role: Role
     campaignSheetIds?: string[]
+    campaignTabs?: unknown
+    clientTeamOwnerId?: string
+    clientPreviewEdit?: boolean
   }
 }
 export const failure = (status: number, message: string): never => {
@@ -60,7 +65,9 @@ export async function readAccess(token: string | undefined) {
     : undefined
 }
 export async function authenticate(req: Request, _res: unknown, next: () => void) {
-  const userId = await readAccess(req.cookies.access)
+  const slot = req.header(sessionSlotHeader)
+  if (slot !== undefined && !validSessionSlot(slot)) return failure(401, 'Sign in to continue.')
+  const userId = await readAccess(req.cookies[sessionCookieName('access', slot)])
   if (!userId || !(await User.exists({ _id: userId, verified: true })))
     return failure(401, 'Sign in to continue.')
   req.userId = userId
@@ -79,7 +86,20 @@ export async function workspaced(req: Request, _res: unknown, next: () => void) 
     return failure(403, 'Workspace access denied.')
   req.workspaceId = workspaceId
   req.role = membership.role as Role
-  if (req.role === 'client') req.campaignSheetIds = membership.campaignSheetIds
+  if (req.role === 'client') {
+    const owner = membership.clientTeamOwnerId
+      ? await Member.findOne({
+          _id: membership.clientTeamOwnerId,
+          workspaceId,
+          role: 'client',
+          clientTeamOwnerId: null,
+        }).lean()
+      : membership
+    if (!owner) return failure(403, 'Workspace access denied.')
+    req.clientTeamOwnerId = String(owner._id)
+    req.campaignSheetIds = owner.campaignSheetIds
+    req.campaignTabs = owner.campaignTabs
+  }
   next()
 }
 export function manager(req: Request) {
@@ -87,11 +107,29 @@ export function manager(req: Request) {
     failure(403, 'Only an owner or admin can do this.')
 }
 export function leadFilter(req: Request) {
+  const rules = campaignTabRules(req.campaignTabs)
+  const restricted = req.campaignSheetIds
+  const unrestrictedTabs = restricted?.filter(
+    (id) => !rules.some((rule) => rule.campaignSheetId === id),
+  )
+  const scopedTabs = rules.filter((rule) => restricted?.includes(rule.campaignSheetId))
   return {
     workspaceId: req.workspaceId,
     archivedAt: null,
     ...(req.role === 'agent' ? { assignedTo: req.userId } : {}),
-    ...(req.campaignSheetIds && { $and: [{ campaignSheetId: { $in: req.campaignSheetIds } }] }),
+    ...(restricted && {
+      $and: [
+        {
+          $or: [
+            { campaignSheetId: { $in: unrestrictedTabs } },
+            ...scopedTabs.map((rule) => ({
+              campaignSheetId: rule.campaignSheetId,
+              sourceTabId: { $in: rule.tabIds },
+            })),
+          ],
+        },
+      ],
+    }),
   }
 }
 export async function visibleLead(req: Request, leadId: string) {

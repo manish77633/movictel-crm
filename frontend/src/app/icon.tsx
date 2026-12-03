@@ -11,7 +11,7 @@ export default function Icon() {
         alignItems: 'center',
         justifyContent: 'center',
         gap: 3,
-        background: '#2855d9',
+        background: 'linear-gradient(135deg, #3454F5, #4338CA)',
         borderRadius: 7,
       }}
     >

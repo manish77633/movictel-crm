@@ -1,6 +1,6 @@
-# Relay CRM
+# movictel-crm
 
-Relay imports leads from Google Sheets into workspaces for pipeline management, notes, and follow-ups. CRM admins manage sheet connections and client access.
+movictel-crm imports leads from Google Sheets into workspaces for pipeline management, notes, and follow-ups. CRM admins manage sheet connections and client access.
 
 ## Try the interactive demo
 

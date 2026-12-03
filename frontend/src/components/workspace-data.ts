@@ -1,8 +1,8 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
-import { api } from '../lib/api'
+import { api, getSessionSlot } from '../lib/api'
 import {
   sampleData,
   type Demo,
@@ -24,6 +24,7 @@ export type Account = {
     role: string
     timezone: string
     campaignRestricted?: boolean
+    teamMember?: boolean
   }[]
 }
 export type Member = {
@@ -31,6 +32,9 @@ export type Member = {
   userId: string
   role: string
   campaignSheetIds?: string[]
+  campaignTabs?: { campaignSheetId: string; tabIds: number[] }[]
+  clientTeamOwnerId?: string
+  leadEmailEnabled?: boolean
   user?: Account['user']
 }
 export type LeadDetails = {
@@ -182,18 +186,32 @@ function demoRequest(
     }
   throw new Error('This action requires a connected workspace.')
 }
-export function useWorkspace(demo: boolean) {
+export const ClientPreviewContext = createContext<{ memberId: string; workspaceId: string } | null>(
+  null,
+)
+export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdit: boolean) {
+  const preview = useContext(ClientPreviewContext)
+  const prefix = preview ? '/client-preview/' + encodeURIComponent(preview.memberId) : ''
   const client = useQueryClient()
   const [data, setData] = useState<Demo>(() => sampleData())
   const [loaded, setLoaded] = useState(false)
-  const [selected, setSelected] = useState('')
+  const [selected, setSelectedWorkspace] = useState(initialWorkspace)
+  function setSelected(id: string) {
+    setSelectedWorkspace(id)
+    const url = new URL(window.location.href)
+    url.searchParams.set('workspace', id)
+    window.history.replaceState(null, '', url)
+  }
   const account = useQuery({
-    queryKey: ['account'],
-    queryFn: () => api<Account>('/workspaces'),
+    queryKey: ['account', prefix, preview?.workspaceId],
+    queryFn: () => api<Account>(prefix + '/workspaces', preview?.workspaceId),
     enabled: !demo,
     retry: false,
   })
-  const workspace = account.data?.rows.find((row) => row._id === selected) || account.data?.rows[0]
+  const workspace =
+    preview && account.isError
+      ? undefined
+      : account.data?.rows.find((row) => row._id === selected) || account.data?.rows[0]
   useEffect(() => {
     try {
       const saved = localStorage.getItem(demoKey)
@@ -207,7 +225,10 @@ export function useWorkspace(demo: boolean) {
   const scope = workspace?._id
   useEffect(() => {
     if (demo || !scope) return
-    const socket = io({ auth: { workspaceId: scope }, transports: ['polling'] })
+    const socket = io({
+      auth: { workspaceId: scope, sessionSlot: getSessionSlot() },
+      transports: ['polling'],
+    })
     socket.on('workspace.changed', () => {
       void client.invalidateQueries({ queryKey: ['workspace', scope] })
       void client.invalidateQueries({ queryKey: ['account'] })
@@ -218,7 +239,7 @@ export function useWorkspace(demo: boolean) {
         void client.invalidateQueries({
           queryKey: ['workspace', scope],
           predicate: ({ queryKey }) =>
-            /^\/(leads|analytics|dashboard|campaign-sheets|integrations\/google-sheets)(\/|\?|$)/.test(
+            /^\/(leads|analytics|dashboard|campaign-sheets|support|notifications|integrations\/google-sheets)(\/|\?|$)/.test(
               String(queryKey[2]),
             ),
         })
@@ -248,7 +269,8 @@ export function useWorkspace(demo: boolean) {
       setData(demoRequest(data, path, method, body))
       return
     }
-    await api(path, scope, method, body)
+    if (preview && !previewEdit) throw new Error('Turn on Edit to update this client dashboard.')
+    await api(prefix + path, scope, method, body, Boolean(preview))
     await refreshWorkspace()
     if (path.startsWith('/workspaces')) await client.invalidateQueries({ queryKey: ['account'] })
   }
@@ -265,11 +287,22 @@ export function useWorkspace(demo: boolean) {
     refreshWorkspace,
   }
 }
-export function useApi<T>(scope: string | undefined, path: string, enabled = true) {
+export function useApi<T>(
+  scope: string | undefined,
+  path: string,
+  enabled = true,
+  keepWithinWorkspace = false,
+) {
+  const preview = useContext(ClientPreviewContext)
+  const prefix = preview ? '/client-preview/' + encodeURIComponent(preview.memberId) : ''
   return useQuery({
-    queryKey: ['workspace', scope, path],
-    queryFn: () => api<T>(path, scope),
+    queryKey: ['workspace', scope, path, prefix],
+    queryFn: () => api<T>(prefix + path, scope),
     enabled: Boolean(scope) && enabled,
     retry: false,
+    placeholderData: (previous, query) =>
+      keepWithinWorkspace && query?.queryKey[1] === scope && query?.queryKey[3] === prefix
+        ? previous
+        : undefined,
   })
 }

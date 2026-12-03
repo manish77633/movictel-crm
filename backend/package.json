@@ -18,6 +18,7 @@
     "express-rate-limit": "^8.1",
     "helmet": "^8.1",
     "mongoose": "^8.19",
+    "nodemailer": "^10.6.3",
     "pino": "^9.9",
     "socket.io": "^4.8",
     "zod": "^4.6.7"
@@ -26,6 +27,7 @@
     "@types/cookie-parser": "^1.4",
     "@types/express": "^5",
     "@types/node": "^22",
+    "@types/nodemailer": "^8.0.2",
     "tsx": "^4.20",
     "typescript": "^5.8"
   }

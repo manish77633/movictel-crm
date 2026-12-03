@@ -15,6 +15,9 @@ export type Lead = {
   consent?: string
   assignedTo?: string
   tags?: string[]
+  leadReceivedOn?: string
+  sheetReceivedTime?: string
+  receivedAt?: string
   createdAt: string
   contactedAt?: string
   answers?: Record<string, unknown>

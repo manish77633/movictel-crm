@@ -2,8 +2,9 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { cookie, env, frontend, required } from './config.js'
 import { graph, graphList, tokenResult } from './graph.js'
-import { FacebookPage, FacebookForm, Integration, Member } from './models.js'
-import { authenticate, failure, manager, publish } from './runtime.js'
+import { FacebookPage, FacebookForm, Integration, Member, User } from './models.js'
+import { readAccess, failure, manager, publish } from './runtime.js'
+import { sessionCookieName, sessionSlotHeader, validSessionSlot } from './session-slot.js'
 import { equal, randomToken, seal, unseal } from './security.js'
 
 export const facebookConnect = Router()
@@ -15,7 +16,8 @@ const key = 'meta_state'
 
 facebookConnect.post('/connect', (req, res) => {
   manager(req)
-  const state = randomToken()
+  const slot = req.header(sessionSlotHeader)
+  const state = (slot ? slot + '.' : '') + randomToken()
   const maxAge = 10 * 60_000
   const url = new URL(
     'https://www.facebook.com/' + required('META_GRAPH_VERSION') + '/dialog/oauth',
@@ -29,7 +31,7 @@ facebookConnect.post('/connect', (req, res) => {
   }).toString()
   res
     .cookie(
-      key,
+      sessionCookieName(key, slot),
       seal(
         JSON.stringify({
           state,
@@ -43,8 +45,16 @@ facebookConnect.post('/connect', (req, res) => {
     .json({ url: url.href })
 })
 
-metaCallback.get('/facebook/callback', authenticate, async (req, res) => {
-  if (typeof req.cookies[key] !== 'string')
+metaCallback.get('/facebook/callback', async (req, res) => {
+  const suppliedState = typeof req.query.state === 'string' ? req.query.state : ''
+  const prefix = suppliedState.includes('.') ? suppliedState.split('.')[0] : undefined
+  if (prefix !== undefined && !validSessionSlot(prefix))
+    return failure(403, 'Facebook authorization could not be verified.')
+  const userId = await readAccess(req.cookies[sessionCookieName('access', prefix)])
+  if (!userId || !(await User.exists({ _id: userId, verified: true })))
+    return failure(401, 'Sign in to continue.')
+  const stateCookie = sessionCookieName(key, prefix)
+  if (typeof req.cookies[stateCookie] !== 'string')
     return failure(400, 'Facebook sign-in expired. Start again.')
   const state = z
     .object({
@@ -53,16 +63,16 @@ metaCallback.get('/facebook/callback', authenticate, async (req, res) => {
       workspaceId: z.string(),
       expiresAt: z.number(),
     })
-    .parse(JSON.parse(unseal(req.cookies[key])))
-  res.clearCookie(key, cookie)
+    .parse(JSON.parse(unseal(req.cookies[stateCookie])))
+  res.clearCookie(stateCookie, cookie)
   if (
     typeof req.query.state !== 'string' ||
     !equal(state.state, req.query.state) ||
     state.expiresAt < Date.now() ||
-    state.userId !== req.userId ||
+    state.userId !== userId ||
     !(await Member.exists({
       workspaceId: state.workspaceId,
-      userId: req.userId,
+      userId,
       role: { $in: ['owner', 'admin'] },
     }))
   )

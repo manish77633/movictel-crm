@@ -6,9 +6,9 @@ Use a Meta Developer app and test assets you are authorized to administer. Set `
 
 1. Configure [Facebook Login for Business](https://developers.facebook.com/docs/facebook-login/facebook-login-for-business/) and set its configuration ID in `META_FACEBOOK_CONFIG_ID`.
 2. Set `PUBLIC_API_ORIGIN` to the browser-facing application origin. Register the exact OAuth callback `/api/v1/meta/facebook/callback` at this origin so the browser returns with the session and state cookie.
-3. Configure a public HTTPS webhook at `/api/v1/webhooks/facebook`. Subscribe to the `page` object's `leadgen` field with the configured verification token. Relay checks the signed raw body using the app secret.
+3. Configure a public HTTPS webhook at `/api/v1/webhooks/facebook`. Subscribe to the `page` object's `leadgen` field with the configured verification token. movictel-crm checks the signed raw body using the app secret.
 4. Verify the Lead Ads and Webhooks permission requirements for your app. Meta lists `leads_retrieval`, `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, and `ads_management` in its Leadgen webhook guide. Check `pages_manage_ads` and App Review requirements in the Lead Ads guide. Grant the app and user access in Leads Access Manager as applicable.
-5. In Relay, connect Facebook, select the authorized Page and forms, and save. Test with Meta’s Lead Ads Testing Tool. Instagram Instant Form leads appear through the connected Page. Use **Sync leads** for historical imports.
+5. In movictel-crm, connect Facebook, select the authorized Page and forms, and save. Test with Meta’s Lead Ads Testing Tool. Instagram Instant Form leads appear through the connected Page. Use **Sync leads** for historical imports.
 6. To permit automatic WhatsApp outreach for a real-time lead from one form, configure `META_OPT_IN_FORM_ID`, `META_OPT_IN_FIELD`, and `META_OPT_IN_ACCEPTED_VALUE` for a question whose wording explicitly records opt-in. Leave them blank if there is no explicit opt-in question. Historical imports enter with unknown consent.
 
 [Meta Lead Ads guide](https://developers.facebook.com/docs/marketing-api/guides/lead-ads/) · [Meta Webhooks for Leads](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-leadgen/)

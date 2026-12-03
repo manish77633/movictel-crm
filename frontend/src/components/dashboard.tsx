@@ -1,4 +1,5 @@
 'use client'
+import { useId } from 'react'
 import {
   AreaChart,
   Area,
@@ -11,6 +12,8 @@ import {
 import {
   ArrowUpRight,
   CalendarDays,
+  CalendarPlus,
+  ChartNoAxesCombined,
   CircleDot,
   Facebook,
   Instagram,
@@ -19,11 +22,48 @@ import {
   Plus,
   UsersRound,
 } from 'lucide-react'
+import { Empty } from './crm-forms'
 import { type Demo, type Lead, type Report, reportFrom, stages } from '../lib/demo'
 export const shortDate = (date: string) =>
   new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(
     new Date(date),
   )
+const leadDate = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
+const leadDateTime = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+  timeZone: 'Asia/Kolkata',
+  timeZoneName: 'short',
+})
+export function LeadTimestamp({ lead }: { lead: Lead }) {
+  const { leadReceivedOn, sheetReceivedTime, receivedAt, createdAt } = lead
+  if (leadReceivedOn) {
+    return (
+      <span className="lead-timestamp">
+        <time dateTime={leadReceivedOn}>{leadDate.format(new Date(leadReceivedOn))}</time>
+        <small>
+          {sheetReceivedTime ? sheetReceivedTime + ' (sheet time)' : 'Time unavailable'}
+        </small>
+      </span>
+    )
+  }
+  const timestamp = receivedAt || createdAt
+  return (
+    <span className="lead-timestamp">
+      <time dateTime={timestamp}>{leadDateTime.format(new Date(timestamp))}</time>
+      {!receivedAt && lead.source !== 'Manual' && <small>CRM added time</small>}
+    </span>
+  )
+}
 export function Status({ value }: { value: string }) {
   return (
     <span className={'status ' + value.toLowerCase().replaceAll(' ', '-')}>
@@ -89,6 +129,7 @@ export function LeadTable({
   selection,
   onSelect,
   assignees,
+  onFollowUp,
 }: {
   rows: Lead[]
   onOpen?: (id: string) => void
@@ -96,8 +137,9 @@ export function LeadTable({
   selection?: string[]
   onSelect?: (id: string) => void
   assignees?: Record<string, string>
+  onFollowUp?: (id: string) => void
 }) {
-  if (!rows.length) return <div className="empty">No leads match this view.</div>
+  if (!rows.length) return <Empty icon={UsersRound}>No leads match this view.</Empty>
   return (
     <div className="table-wrap">
       <table>
@@ -115,7 +157,8 @@ export function LeadTable({
             {assignees && <th>Assigned to</th>}
             <th>Status</th>
             {assignees && <th>Last contacted</th>}
-            <th>Created</th>
+            <th>Lead received</th>
+            {onFollowUp && <th>Actions</th>}
           </tr>
         </thead>
         <tbody>
@@ -165,7 +208,20 @@ export function LeadTable({
                 <Status value={row.status} />
               </td>
               {assignees && <td>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</td>}
-              <td>{shortDate(row.createdAt)}</td>
+              <td>
+                <LeadTimestamp lead={row} />
+              </td>
+              {onFollowUp && (
+                <td>
+                  <button
+                    className="button"
+                    onClick={() => onFollowUp(row._id)}
+                    aria-label={'Schedule follow-up for ' + row.name}
+                  >
+                    <CalendarPlus size={15} /> Follow-up
+                  </button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -190,6 +246,7 @@ export function Dashboard({
   onLeads?: () => void
   extra?: boolean
 }) {
+  const gradientId = useId()
   const current = report || (data && reportFrom(data))
   if (!current) return null
   const count = (name: string) => current.stages.find((item) => item._id === name)?.count || 0
@@ -232,7 +289,7 @@ export function Dashboard({
           </button>
         )}
       </div>
-      <div className="metrics">
+      <div className={preview ? 'metrics' : 'metrics metrics-live'}>
         {metrics.map(([label, value, Icon]) => (
           <div key={label}>
             <span>
@@ -249,7 +306,7 @@ export function Dashboard({
               <h2>Lead activity</h2>
               <p>New leads over time</p>
             </div>
-            <CalendarDays size={17} />
+            <CalendarDays size={20} aria-hidden="true" />
           </header>
           <div className="chart">
             {chart.length ? (
@@ -259,7 +316,13 @@ export function Dashboard({
                 initialDimension={{ width: 500, height: 185 }}
               >
                 <AreaChart data={chart} margin={{ top: 15, right: 12, bottom: 0, left: -18 }}>
-                  <CartesianGrid vertical={false} stroke="#e8edf5" strokeDasharray="4 4" />
+                  <defs>
+                    <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#536aff" stopOpacity={0.29} />
+                      <stop offset="100%" stopColor="#9c81fe" stopOpacity={0.035} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="#e8eaf4" strokeDasharray="4 5" />
                   <XAxis
                     dataKey="name"
                     tick={{ fontSize: 11, fill: '#66758a' }}
@@ -273,20 +336,22 @@ export function Dashboard({
                     axisLine={false}
                     tickLine={false}
                   />
-                  <Tooltip />
+                  <Tooltip wrapperClassName="chart-tooltip" />
                   <Area
-                    isAnimationActive={false}
+                    isAnimationActive="auto"
+                    animationDuration={220}
                     type="monotone"
                     dataKey="count"
                     name="Leads"
-                    stroke="#315de4"
-                    fill="#e8efff"
+                    stroke="var(--blue)"
+                    fill={'url(#' + gradientId + ')'}
                     strokeWidth={2.5}
+                    dot={chart.length === 1 ? { r: 5, fill: 'var(--blue)' } : false}
                   />
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
-              <div className="empty">Lead activity will appear here.</div>
+              <Empty icon={ChartNoAxesCombined}>No lead activity in this date range.</Empty>
             )}
           </div>
         </section>
@@ -312,7 +377,7 @@ export function Dashboard({
               </div>
             ))
           ) : (
-            <div className="empty">No sources yet.</div>
+            <Empty icon={CircleDot}>No sources yet.</Empty>
           )}
         </section>
       </div>
@@ -353,7 +418,7 @@ export function Dashboard({
                     ))}
                   </ul>
                 ) : (
-                  <div className="empty">No breakdown for this range.</div>
+                  <Empty icon={ChartNoAxesCombined}>No breakdown for this range.</Empty>
                 )}
               </section>
             ))}

@@ -1,10 +1,10 @@
 import Link from 'next/link'
+import Image from 'next/image'
 import {
   ArrowRight,
   AudioLines,
   ChartNoAxesCombined,
   ChevronRight,
-  Sheet,
   CalendarDays,
   Play,
   UsersRound,
@@ -18,7 +18,7 @@ export default function Home() {
       <header className="site-header">
         <Link className="brand" href="/">
           <AudioLines size={21} />
-          Relay
+          movictel-crm
         </Link>
         <nav aria-label="Marketing">
           <a href="#features">Features</a>
@@ -35,7 +35,8 @@ export default function Home() {
       <section className="hero">
         <div className="hero-copy">
           <div className="integration-label">
-            <Sheet size={15} /> Google Sheets lead intake
+            <Image src="/google-sheets-mark.png" alt="" width={18} height={18} unoptimized />
+            Google Sheets lead intake
           </div>
           <h1>From Google Sheets to your sales pipeline.</h1>
           <p>
@@ -55,13 +56,13 @@ export default function Home() {
             <span />
             <span />
             <span />
-            <p>Relay workspace preview · Sample data</p>
+            <p>movictel-crm workspace preview · Sample data</p>
           </div>
           <div className="preview-body">
             <aside>
               <strong className="brand">
                 <AudioLines size={17} />
-                Relay
+                movictel-crm
               </strong>
               {['Overview', 'Leads', 'Pipeline', 'Follow-ups', 'Analytics'].map((item) => (
                 <div className={item === 'Overview' ? 'selected' : ''} key={item}>
@@ -80,7 +81,7 @@ export default function Home() {
         <h2>Lead intake and workspace access</h2>
         <div className="split">
           <article>
-            <Sheet />
+            <Image src="/google-sheets-mark.png" alt="" width={24} height={24} unoptimized />
             <h3>Google Sheets</h3>
             <p>Connect a spreadsheet and sync new leads into its workspace.</p>
           </article>
@@ -148,7 +149,7 @@ export default function Home() {
         <Link className="button primary" href="/account">
           Log in
         </Link>
-        <p>Relay · Lead management for sales teams</p>
+        <p>movictel-crm · Lead management for sales teams</p>
       </footer>
     </main>
   )

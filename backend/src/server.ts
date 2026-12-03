@@ -2,11 +2,13 @@ import { createServer } from 'node:http'
 import mongoose from 'mongoose'
 import { Server } from 'socket.io'
 import { app, log } from './app.js'
-import { env, frontend, required } from './config.js'
+import { allowsFrontendOrigin, env, required } from './config.js'
 import { Member, models } from './models.js'
 import { readAccess, registerSockets } from './runtime.js'
+import { sessionCookieName, validSessionSlot } from './session-slot.js'
 import { startWorker } from './worker.js'
 import { bootstrapAdmin } from './auth.js'
+import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { prepareSheetConnections, syncDueSheets } from './sheet-sources.js'
 
 required('ACCESS_SECRET')
@@ -16,12 +18,20 @@ await prepareSheetConnections()
 await bootstrapAdmin()
 const server = createServer(app)
 const io = new Server(server, {
-  allowRequest: (req, done) => done(null, !req.headers.origin || req.headers.origin === frontend),
+  allowRequest: (req, done) => done(null, allowsFrontendOrigin(req.headers.origin)),
 })
 registerSockets(io)
 io.use(async (socket, next) => {
   try {
-    const match = socket.request.headers.cookie?.match(/(?:^|;\s*)access=([^;]+)/)
+    const slot = socket.handshake.auth.sessionSlot
+    if (slot !== undefined && !validSessionSlot(slot)) {
+      next(new Error('Workspace access denied.'))
+      return
+    }
+    const name = sessionCookieName('access', slot)
+    const match = socket.request.headers.cookie?.match(
+      new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'),
+    )
     const userId = await readAccess(match?.[1])
     const workspaceId = socket.handshake.auth.workspaceId
     if (
@@ -52,7 +62,7 @@ io.on('connection', (socket) => {
   socket.once('disconnect', () => clearInterval(timer))
 })
 const worker = env.RUN_WORKER === 'false' ? undefined : await startWorker()
-server.listen(Number(env.PORT || 4000), () => log.info('Relay API listening'))
+server.listen(Number(env.PORT || 4000), () => log.info('movictel-crm API listening'))
 let sheetSync: Promise<void> | undefined
 function pollSheets() {
   if (
@@ -69,10 +79,36 @@ function pollSheets() {
     })
 }
 const sheetTimer = setInterval(pollSheets, 30_000)
+let digestRun: Promise<void> | undefined
+let newDigestReady = false
+function notifyDigestReady() {
+  if (digestRun) newDigestReady = true
+  else pollDigests()
+}
+function pollDigests() {
+  if (digestRun) return
+  digestRun = flushLeadDigests((message) => log.warn(message))
+    .catch(() => log.error('Could not process lead summary emails.'))
+    .finally(() => {
+      digestRun = undefined
+      if (newDigestReady) {
+        newDigestReady = false
+        pollDigests()
+      }
+    })
+}
+const digestTimer = setInterval(pollDigests, 15_000)
+digestTimer.unref()
+registerLeadDigestDispatcher(notifyDigestReady)
+pollDigests()
 sheetTimer.unref()
 pollSheets()
 async function shutdown() {
   clearInterval(sheetTimer)
+  clearInterval(digestTimer)
+  registerLeadDigestDispatcher()
+  newDigestReady = false
+  await digestRun
   io.close()
   await worker?.()
   await sheetSync

@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { AudioLines, ArrowRight } from 'lucide-react'
 import { Suspense, useState, type FormEvent } from 'react'
 import { api } from '../../lib/api'
+import { PasswordField } from '../../components/password-field'
 
 const titles: Record<string, string> = {
   login: 'Welcome back',
@@ -43,7 +44,10 @@ function AccountForm() {
       else if (mode === 'forgot')
         setInfo('If the account exists, check your email for a reset link.')
       else if (mode === 'reset') router.push('/account')
-      else router.push('/workspace')
+      else {
+        const next = params.get('next')
+        router.push(next?.startsWith('/workspace?') ? next : '/workspace')
+      }
     } catch (error) {
       setError((error as Error).message)
     } finally {
@@ -54,11 +58,11 @@ function AccountForm() {
     <main className="account">
       <Link href="/" className="brand">
         <AudioLines size={24} />
-        Relay
+        movictel-crm
       </Link>
       <section className="surface">
         <h1>{titles[mode]}</h1>
-        <form onSubmit={submit} className="form">
+        <form method="post" onSubmit={submit} className="form">
           {mode === 'invite' && (
             <label>
               Full name
@@ -72,16 +76,14 @@ function AccountForm() {
             </label>
           )}
           {['login', 'reset', 'invite'].includes(mode) && (
-            <label>
-              Password
-              <input
-                type="password"
-                name="password"
-                required
-                minLength={12}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              />
-            </label>
+            <PasswordField
+              label="Password"
+              name="password"
+              required
+              minLength={12}
+              maxLength={128}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            />
           )}
           {error && (
             <p role="alert" className="error">
@@ -90,7 +92,7 @@ function AccountForm() {
           )}
           {info && <p role="status">{info}</p>}
           <button disabled={busy} className="button primary">
-            {busy ? 'Working…' : mode === 'login' ? 'Log in' : titles[mode]}{' '}
+            {busy ? 'Workingâ€¦' : mode === 'login' ? 'Log in' : titles[mode]}{' '}
             <ArrowRight size={16} />
           </button>
         </form>
@@ -110,7 +112,7 @@ function AccountForm() {
 }
 export default function Account() {
   return (
-    <Suspense fallback={<p>Loading account…</p>}>
+    <Suspense fallback={<p>Loading accountâ€¦</p>}>
       <AccountForm />
     </Suspense>
   )

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="148" fill="none" viewBox="0 0 460 148">
+  <defs>
+    <linearGradient id="ribbon" x1="127" y1="157" x2="455" y2="32" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3454F5" stop-opacity="0"/>
+      <stop offset=".62" stop-color="#7182FF" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#7C3AED" stop-opacity=".29"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="303" y1="145" x2="380" y2="15" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5865F5" stop-opacity=".09"/>
+      <stop offset=".65" stop-color="#8C75F9" stop-opacity=".39"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".84"/>
+    </linearGradient>
+    <linearGradient id="lines" x1="36" y1="144" x2="454" y2="36" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6856D5" stop-opacity="0"/>
+      <stop offset=".75" stop-color="#7360DF" stop-opacity=".29"/>
+      <stop offset="1" stop-color="#9B72F7" stop-opacity=".42"/>
+    </linearGradient>
+  </defs>
+  <path d="M35 151C123 119 192 137 261 108S358 24 469 38v114Z" fill="url(#ribbon)"/>
+  <path d="M125 155c99-10 142-38 182-76C356 32 385 7 468 24v135Z" fill="url(#fold)"/>
+  <path d="M44 153c84-35 156-20 221-50S365 18 463 28M88 153c79-28 131-20 187-49S367 31 462 38M123 153c63-17 122-17 165-43s86-65 174-62M160 153c61-11 106-18 142-41s88-59 160-54M189 155c60-9 97-22 127-41s84-50 146-47" stroke="url(#lines)"/>
+  <path d="m340 46 14-8 14 8-14 8Z" fill="#fff" fill-opacity=".78" stroke="#8B76EC" stroke-opacity=".45"/>
+  <path d="m340 46 14 8v14l-14-8Z" fill="#A89AFD" fill-opacity=".26" stroke="#8B76EC" stroke-opacity=".38"/>
+  <path d="m368 46-14 8v14l14-8Z" fill="#8370F2" fill-opacity=".24" stroke="#8B76EC" stroke-opacity=".38"/>
+  <path d="m397 20 8-4 8 4-8 5Zm-128 40 6-3 6 3-6 3Z" fill="#fff" fill-opacity=".9" stroke="#9B83F4" stroke-opacity=".46"/>
+  <circle cx="306" cy="32" r="2" fill="#9C7FF2" fill-opacity=".45"/>
+  <circle cx="422" cy="57" r="3" fill="#fff" fill-opacity=".83"/>
+</svg>

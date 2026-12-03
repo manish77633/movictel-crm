@@ -1,35 +1,51 @@
 'use client'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Inbox, X, type LucideIcon } from 'lucide-react'
 import { stages, type Lead } from '../lib/demo'
 export function Dialog({
   title,
   onClose,
   children,
+  className,
+  hideHeader = false,
 }: {
   title: string
   onClose: () => void
   children: ReactNode
+  className?: string
+  hideHeader?: boolean
 }) {
   const node = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
   useEffect(() => {
     node.current?.showModal()
   }, [])
   return (
     <dialog
       ref={node}
-      onCancel={onClose}
+      className={className}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
     >
       <div className="dialog-content">
-        <header>
-          <h2>{title}</h2>
-          <button className="icon-button" aria-label="Close" onClick={onClose}>
-            <X size={20} />
-          </button>
-        </header>
+        {hideHeader ? (
+          <h2 id={titleId} className="sr-only">
+            {title}
+          </h2>
+        ) : (
+          <header>
+            <h2 id={titleId}>{title}</h2>
+            <button className="icon-button" aria-label="Close" title="Close" onClick={onClose}>
+              <X size={20} />
+            </button>
+          </header>
+        )}
         {children}
       </div>
     </dialog>
@@ -38,11 +54,13 @@ export function Dialog({
 export function ActionForm({
   children,
   label = 'Save',
+  icon,
   onSave,
   className = 'form',
 }: {
   children: ReactNode
   label?: string
+  icon?: ReactNode
   onSave: (input: Record<string, string>) => Promise<void>
   className?: string
 }) {
@@ -75,6 +93,7 @@ export function ActionForm({
         </span>
       )}
       <button className="button primary" disabled={busy}>
+        {icon}
         {busy ? 'Saving…' : label}
       </button>
     </form>
@@ -158,6 +177,23 @@ export function FollowUpFields() {
     </>
   )
 }
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="empty">{children}</p>
+export function Empty({
+  children,
+  icon: Icon = Inbox,
+  loading = false,
+}: {
+  children: ReactNode
+  icon?: LucideIcon
+  loading?: boolean
+}) {
+  return (
+    <p className={loading ? 'empty loading-state' : 'empty'}>
+      {!loading && (
+        <span className="empty-illustration" aria-hidden="true">
+          <Icon size={24} />
+        </span>
+      )}
+      <span>{children}</span>
+    </p>
+  )
 }

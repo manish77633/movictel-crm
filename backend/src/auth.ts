@@ -1,4 +1,5 @@
-import { Router, type Response } from 'express'
+import { Router, type Request, type Response } from 'express'
+import { sessionCookieName, sessionSlotHeader, validSessionSlot } from './session-slot.js'
 import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import mongoose from 'mongoose'
@@ -8,6 +9,7 @@ import {
   Member,
   Session,
   SheetConnection,
+  SupportMessage,
   User,
   Workspace,
 } from './models.js'
@@ -29,7 +31,14 @@ export const auth = Router()
 export const workspaces = Router()
 const cookieAge = 30 * 86400_000
 auth.use(rateLimit({ windowMs: 15 * 60_000, limit: 60 }))
-async function setSession(res: Response, userId: string) {
+auth.use((req, _res, next) => {
+  const slot = req.header(sessionSlotHeader)
+  if (slot !== undefined && !validSessionSlot(slot))
+    return failure(400, 'The tab session is invalid. Reload and try again.')
+  next()
+})
+async function setSession(req: Request, res: Response, userId: string) {
+  const slot = req.header(sessionSlotHeader)
   const refresh = randomToken()
   const session = await Session.create({
     userId,
@@ -38,8 +47,9 @@ async function setSession(res: Response, userId: string) {
   })
   const access = accessToken(userId, String(session._id))
   res
-    .cookie('access', access, accessCookie)
-    .cookie('refresh', refresh, { ...cookie, maxAge: cookieAge })
+    .cookie(sessionCookieName('access', slot), access, accessCookie)
+    .cookie(sessionCookieName('refresh', slot), refresh, { ...cookie, maxAge: cookieAge })
+  if (slot) res.set('x-crm-session-started', '1')
 }
 export async function sendEmail(to: string, subject: string, body: string) {
   const response = await fetch('https://api.resend.com/emails', {
@@ -63,7 +73,7 @@ async function sendAccountLink(userId: string, address: string, purpose: string)
   })
   await sendEmail(
     address,
-    purpose === 'verify' ? 'Verify your Relay email' : 'Reset your Relay password',
+    purpose === 'verify' ? 'Verify your movictel-crm email' : 'Reset your movictel-crm password',
     frontend + '/account?mode=' + purpose + '&token=' + token,
   )
 }
@@ -105,7 +115,7 @@ auth.post('/register', async (req, res) => {
     return String(user._id)
   })
   if (verify) await sendAccountLink(userId, input.email, 'verify')
-  else await setSession(res, userId)
+  else await setSession(req, res, userId)
   res.status(201).json({ verify })
 })
 auth.post('/login', async (req, res) => {
@@ -113,23 +123,29 @@ auth.post('/login', async (req, res) => {
   const user = await User.findOne({ email: input.email, verified: true })
   if (!validPassword(input.password, user?.password || 'invalid:invalid') || !user)
     return failure(401, 'Email or password is incorrect.')
-  await setSession(res, String(user._id))
+  await setSession(req, res, String(user._id))
   res.json({ ok: true })
 })
 auth.post('/refresh', async (req, res) => {
-  if (typeof req.cookies.refresh !== 'string') return failure(401, 'Sign in to continue.')
+  const refresh = req.cookies[sessionCookieName('refresh', req.header(sessionSlotHeader))]
+  if (typeof refresh !== 'string') return failure(401, 'Sign in to continue.')
   const session = await Session.findOneAndDelete({
-    digest: digest(req.cookies.refresh),
+    digest: digest(refresh),
     expiresAt: { $gt: new Date() },
   })
   if (!session?.userId) return failure(401, 'Sign in to continue.')
-  await setSession(res, session.userId)
+  await setSession(req, res, session.userId)
   res.json({ ok: true })
 })
 auth.post('/logout', async (req, res) => {
-  if (typeof req.cookies.refresh === 'string')
-    await Session.deleteOne({ digest: digest(req.cookies.refresh) })
-  res.clearCookie('access', cookie).clearCookie('refresh', cookie).json({ ok: true })
+  const slot = req.header(sessionSlotHeader)
+  const refreshName = sessionCookieName('refresh', slot)
+  const refresh = req.cookies[refreshName]
+  if (typeof refresh === 'string') await Session.deleteOne({ digest: digest(refresh) })
+  res
+    .clearCookie(sessionCookieName('access', slot), cookie)
+    .clearCookie(refreshName, cookie)
+    .json({ ok: true })
 })
 auth.post('/forgot-password', async (req, res) => {
   const address = email.parse(req.body.email)
@@ -146,7 +162,7 @@ auth.post('/verify', async (req, res) => {
   })
   if (!account?.userId) return failure(400, 'This verification link has expired.')
   await User.updateOne({ _id: account.userId }, { verified: true })
-  await setSession(res, account.userId)
+  await setSession(req, res, account.userId)
   res.json({ ok: true })
 })
 auth.post('/reset-password', async (req, res) => {
@@ -202,13 +218,28 @@ auth.post('/accept-invite', async (req, res) => {
     )
     return String(user._id)
   })
-  await setSession(res, userId)
+  await setSession(req, res, userId)
   res.json({ ok: true })
 })
 workspaces.get('/', authenticate, async (req, res) => {
   const memberships = await Member.find({ userId: req.userId }).lean()
+  const teamOwners = await Member.find({
+    _id: {
+      $in: memberships.flatMap((member) =>
+        member.clientTeamOwnerId ? [member.clientTeamOwnerId] : [],
+      ),
+    },
+    role: 'client',
+    clientTeamOwnerId: null,
+  }).lean()
+  const ownersById = new Map(teamOwners.map((owner) => [String(owner._id), owner]))
+  const activeMemberships = memberships.filter(
+    (member) =>
+      !member.clientTeamOwnerId ||
+      ownersById.get(member.clientTeamOwnerId)?.workspaceId === member.workspaceId,
+  )
   const rows = await Workspace.find({
-    _id: { $in: memberships.map((row) => row.workspaceId) },
+    _id: { $in: activeMemberships.map((row) => row.workspaceId) },
     archivedAt: null,
   }).lean()
   const user = await User.findById(req.userId).select('name email').lean()
@@ -216,12 +247,18 @@ workspaces.get('/', authenticate, async (req, res) => {
     user,
     canAdministerSheets: await isSheetAdmin(req.userId),
     rows: rows.map((row) => {
-      const membership = memberships.find((member) => member.workspaceId === String(row._id))
+      const membership = activeMemberships.find((member) => member.workspaceId === String(row._id))
       return {
         ...row,
         role: membership?.role,
+        teamMember: Boolean(membership?.clientTeamOwnerId),
         campaignRestricted:
-          membership?.role === 'client' && Array.isArray(membership.campaignSheetIds),
+          membership?.role === 'client' &&
+          Array.isArray(
+            membership.clientTeamOwnerId
+              ? ownersById.get(membership.clientTeamOwnerId)?.campaignSheetIds
+              : membership.campaignSheetIds,
+          ),
       }
     }),
   })
@@ -300,6 +337,7 @@ workspaces.delete('/:id', authenticate, workspaced, async (req, res) => {
     )
     if (!archived.modifiedCount) return failure(404, 'Workspace not found.')
     await SheetConnection.deleteMany({ workspaceId }, { session })
+    await SupportMessage.deleteMany({ workspaceId }, { session })
     await Member.deleteMany({ workspaceId }, { session })
     await Invitation.deleteMany({ workspaceId }, { session })
   })
