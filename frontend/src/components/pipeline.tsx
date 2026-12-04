@@ -11,7 +11,7 @@ import {
 } from '@dnd-kit/core'
 import { GripVertical } from 'lucide-react'
 import { type Lead, type Stage, stages } from '../lib/demo'
-import { Avatar, LeadTimestamp, Source, Status } from './dashboard'
+import { Avatar, LeadRowHeading, LeadTimestamp, Source, Status } from './dashboard'
 function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Stage) => void }) {
   const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({
     id: row._id,
@@ -20,7 +20,7 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
   return (
     <article
       ref={setNodeRef}
-      className="pipeline-card"
+      className={'pipeline-card' + (move ? ' pipeline-card-movable' : '')}
       style={
         transform
           ? {
@@ -30,23 +30,26 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
           : undefined
       }
     >
-      <div className="customer">
+      <div className="pipeline-lead-heading">
+        <LeadRowHeading row={row} onOpen={open} />
+      </div>
+      <div className="customer pipeline-desktop-heading">
         <Avatar name={row.name} />
         <button className="text-button" onClick={open}>
           {row.name}
         </button>
-        {move && (
-          <button
-            className="icon-button drag"
-            aria-label={'Drag ' + row.name}
-            title={'Drag ' + row.name}
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical size={15} />
-          </button>
-        )}
       </div>
+      {move && (
+        <button
+          className="icon-button drag"
+          aria-label={'Drag ' + row.name}
+          title={'Drag ' + row.name}
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical size={15} />
+        </button>
+      )}
       <p>{row.campaignSheetName || row.campaign || row.phone || 'Manual lead'}</p>
       <Source name={row.source} />
       <LeadTimestamp lead={row} />

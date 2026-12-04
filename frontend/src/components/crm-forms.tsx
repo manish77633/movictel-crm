@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Inbox, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Inbox, X, type LucideIcon } from 'lucide-react'
 import { stages, type Lead } from '../lib/demo'
 export function Dialog({
   title,
@@ -8,12 +8,14 @@ export function Dialog({
   children,
   className,
   hideHeader = false,
+  mobilePageTitle,
 }: {
   title: string
   onClose: () => void
   children: ReactNode
   className?: string
   hideHeader?: boolean
+  mobilePageTitle?: string
 }) {
   const node = useRef<HTMLDialogElement>(null)
   const titleId = useId()
@@ -23,7 +25,9 @@ export function Dialog({
   return (
     <dialog
       ref={node}
-      className={className}
+      className={
+        [className, mobilePageTitle && 'mobile-page-dialog'].filter(Boolean).join(' ') || undefined
+      }
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault()
@@ -40,7 +44,21 @@ export function Dialog({
           </h2>
         ) : (
           <header>
-            <h2 id={titleId}>{title}</h2>
+            {mobilePageTitle && (
+              <button className="icon-button mobile-page-back" aria-label="Back" onClick={onClose}>
+                <ArrowLeft size={21} aria-hidden="true" />
+              </button>
+            )}
+            <h2 id={titleId}>
+              {mobilePageTitle ? (
+                <>
+                  <span className="desktop-page-title">{title}</span>
+                  <span className="mobile-page-title">{mobilePageTitle}</span>
+                </>
+              ) : (
+                title
+              )}
+            </h2>
             <button className="icon-button" aria-label="Close" title="Close" onClick={onClose}>
               <X size={20} />
             </button>

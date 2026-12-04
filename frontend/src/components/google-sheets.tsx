@@ -7,6 +7,7 @@ import {
   Check,
   CircleCheck,
   Save,
+  Sheet,
   Copy,
   CopyPlus,
   Link2,
@@ -499,7 +500,17 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
           {rows.map((row) => (
             <li key={row._id}>
               <div>
-                <strong>{row.campaignName || row.tabName}</strong>
+                <div className="admin-campaign-name">
+                  <Sheet className="mobile-admin-only" size={17} aria-hidden="true" />
+                  <strong>{row.campaignName || row.tabName}</strong>
+                  <span
+                    className={
+                      'mobile-admin-only admin-mobile-status' + (row.error ? ' sync-error' : '')
+                    }
+                  >
+                    {row.error ? 'Sync error' : row.lastSyncAt ? 'Synced' : 'Pending sync'}
+                  </span>
+                </div>
                 <WorkbookTabs
                   key={row.tabRevision ?? row._id}
                   scope={scope}

@@ -1,17 +1,20 @@
 'use client'
 
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import {
+  ArrowLeft,
   Bell,
   CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
+  Filter,
+  Layers3,
   Mail,
+  MoreVertical,
   Maximize,
   Minimize,
   Search,
-  Settings,
   Trash2,
   UserPlus,
   X,
@@ -19,10 +22,10 @@ import {
 import { Dialog, Empty } from './crm-forms'
 
 const categories = [
-  { id: 'all', label: 'All notifications', icon: Bell },
+  { id: 'all', label: 'All', icon: Bell },
   { id: 'new-leads', label: 'New leads', icon: UserPlus },
   { id: 'follow-ups', label: 'Follow-ups', icon: CalendarDays },
-  { id: 'other', label: 'Other', icon: Settings },
+  { id: 'other', label: 'Updates', icon: Layers3 },
 ] as const
 type Category = (typeof categories)[number]['id']
 type Status = 'all' | 'unread' | 'read'
@@ -65,6 +68,18 @@ export function formatNotificationDate(date: string) {
   return dateFormat.format(new Date(date)) + ' IST'
 }
 
+const inboxDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', dateStyle: 'short' })
+const relativeTime = new Intl.RelativeTimeFormat('en', { numeric: 'always', style: 'short' })
+
+function compactTime(date: string, now: number) {
+  const minutes = Math.floor((now - Date.parse(date)) / 60000)
+  if (minutes < 0) return formatNotificationDate(date)
+  if (minutes === 0) return 'Just now'
+  if (minutes < 60) return relativeTime.format(-minutes, 'minute')
+  if (minutes < 1440) return relativeTime.format(-Math.floor(minutes / 60), 'hour')
+  return relativeTime.format(-Math.floor(minutes / 1440), 'day')
+}
+
 export function NotificationInbox({
   data,
   filters,
@@ -80,6 +95,7 @@ export function NotificationInbox({
   markAll,
   remove,
   emailSettings,
+  mobileNavigation,
 }: {
   data?: NotificationPage
   filters: NotificationFilters
@@ -95,8 +111,12 @@ export function NotificationInbox({
   markAll: () => void
   remove: (ids: string[]) => Promise<void>
   emailSettings?: () => void
+  mobileNavigation: ReactNode
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [mobilePanel, setMobilePanel] = useState<'filters' | 'manage' | null>(null)
+  const now = Date.now()
+  const today = inboxDay.format(now)
   const [selection, setSelection] = useState<string[]>([])
   const rows = data?.rows ?? []
   const chosen = rows.filter((item) => selection.includes(item._id)).map((item) => item._id)
@@ -132,7 +152,7 @@ export function NotificationInbox({
       className={'notification-dialog' + (expanded ? ' expanded' : '')}
       hideHeader
     >
-      <div className="notification-layout">
+      <div className="notification-layout" data-mobile-panel={mobilePanel}>
         <aside className="notification-rail">
           <div className="notification-rail-title">
             <span className="notification-hero-icon">
@@ -179,6 +199,13 @@ export function NotificationInbox({
         <section className="notification-main">
           <header className="notification-heading">
             <div>
+              <button
+                className="icon-button notification-mobile-control"
+                aria-label="Back to workspace"
+                onClick={close}
+              >
+                <ArrowLeft size={20} />
+              </button>
               <Bell className="notification-heading-icon" size={23} />
               <h2 aria-hidden="true">Notifications</h2>
               <span
@@ -189,6 +216,34 @@ export function NotificationInbox({
               </span>
             </div>
             <div>
+              <button
+                className="icon-button notification-mobile-control"
+                aria-label="Notification filters"
+                aria-expanded={mobilePanel === 'filters'}
+                onClick={() => setMobilePanel(mobilePanel === 'filters' ? null : 'filters')}
+              >
+                <Filter size={17} />
+              </button>
+              {!readOnly && (
+                <button
+                  className="icon-button notification-mobile-control"
+                  aria-label="Mark all as read"
+                  disabled={disabled || !data?.unread}
+                  onClick={markAll}
+                >
+                  <Check size={18} />
+                </button>
+              )}
+              {(!readOnly || emailSettings) && (
+                <button
+                  className="icon-button notification-mobile-control"
+                  aria-label="Manage notifications"
+                  aria-expanded={mobilePanel === 'manage'}
+                  onClick={() => setMobilePanel(mobilePanel === 'manage' ? null : 'manage')}
+                >
+                  <MoreVertical size={19} />
+                </button>
+              )}
               <button
                 className="button notification-icon-button"
                 aria-label={expanded ? 'Restore size' : 'Expand notifications'}
@@ -250,64 +305,114 @@ export function NotificationInbox({
             <Empty loading>Loading notifications…</Empty>
           ) : rows.length ? (
             <ul className="notification-list" aria-busy={loading}>
-              {rows.map((item) => (
-                <li
-                  key={item._id}
-                  className={item.read ? 'notification-row read' : 'notification-row unread'}
-                >
-                  {!readOnly && (
-                    <input
-                      type="checkbox"
-                      aria-label={'Select ' + item.text}
-                      checked={selection.includes(item._id)}
-                      onChange={(event) => select(item._id, event.target.checked)}
-                    />
-                  )}
-                  <span className="notification-item-icon">
-                    {item.batchId ? <UserPlus size={19} /> : <Bell size={18} />}
-                  </span>
-                  <div className="notification-item-content">
-                    <button
-                      className="notification-item-title"
-                      disabled={disabled}
-                      onClick={() => open(item)}
-                    >
-                      {!item.read && <span className="notification-unread-dot" />}
-                      {item.text}
-                    </button>
-                    <div className="notification-meta">
-                      <CalendarDays size={13} />
-                      <time dateTime={item.createdAt}>
-                        {formatNotificationDate(item.createdAt)}
-                      </time>
-                      <span className="notification-state">
-                        {item.read && <Check size={12} />}
-                        {item.read ? 'Read' : 'Unread'}
+              {rows.map((item, index) => {
+                const isToday = inboxDay.format(new Date(item.createdAt)) === today
+                const previous = rows[index - 1]
+                const startsGroup =
+                  !previous || isToday !== (inboxDay.format(new Date(previous.createdAt)) === today)
+                const Icon = item.batchId
+                  ? UserPlus
+                  : item.eventKey?.startsWith('followup:')
+                    ? CalendarDays
+                    : item.eventKey?.startsWith('assign:')
+                      ? UserPlus
+                      : Layers3
+                const newLead = item.text.startsWith('New lead · ') && item.batchId
+                return (
+                  <Fragment key={item._id}>
+                    {startsGroup && (
+                      <li className="notification-group">
+                        <h3>{isToday ? 'Today' : 'Earlier'}</h3>
+                        {index === 0 && !readOnly && (
+                          <button
+                            className="text-button"
+                            disabled={disabled || !data?.unread}
+                            onClick={markAll}
+                          >
+                            <Check size={15} /> Mark all as read
+                          </button>
+                        )}
+                      </li>
+                    )}
+                    <li className={item.read ? 'notification-row read' : 'notification-row unread'}>
+                      {!readOnly && (
+                        <input
+                          type="checkbox"
+                          aria-label={'Select ' + item.text}
+                          checked={selection.includes(item._id)}
+                          onChange={(event) => select(item._id, event.target.checked)}
+                        />
+                      )}
+                      <span className="notification-item-icon">
+                        <Icon size={19} aria-hidden="true" />
                       </span>
-                    </div>
-                  </div>
-                  {!readOnly && (
-                    <div className="notification-item-actions">
-                      <button
-                        className={'button ' + (item.read ? '' : 'notification-read-button')}
-                        disabled={disabled}
-                        onClick={() => mark(item)}
-                      >
-                        <Mail size={14} /> {item.read ? 'Mark unread' : 'Mark as read'}
-                      </button>
-                      <button
-                        className="button notification-icon-button"
-                        title="Delete notification"
-                        aria-label={'Delete ' + item.text}
-                        disabled={disabled}
-                        onClick={() => deleteAlerts([item._id])}
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  )}
-                </li>
-              ))}
+                      <div className="notification-item-content">
+                        <button
+                          className="notification-item-title"
+                          disabled={disabled}
+                          onClick={() => open(item)}
+                        >
+                          {!item.read && <span className="notification-unread-dot" />}
+                          <span className={newLead ? 'notification-original-text' : undefined}>
+                            {item.text}
+                          </span>
+                          {newLead && (
+                            <span className="notification-mobile-copy">
+                              <strong>New lead added</strong>
+                              <small>{item.text.slice('New lead · '.length)}</small>
+                            </span>
+                          )}
+                        </button>
+                        <div className="notification-meta">
+                          <CalendarDays size={13} />
+                          <time dateTime={item.createdAt}>
+                            {formatNotificationDate(item.createdAt)}
+                          </time>
+                          <span className="notification-state">
+                            {item.read && <Check size={12} />}
+                            {item.read ? 'Read' : 'Unread'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="notification-mobile-time">
+                        <time
+                          dateTime={item.createdAt}
+                          title={formatNotificationDate(item.createdAt)}
+                        >
+                          {compactTime(item.createdAt, now)}
+                        </time>
+                        {!item.read && (
+                          <span
+                            className="notification-unread-dot"
+                            aria-label="Unread"
+                            role="img"
+                          />
+                        )}
+                      </div>
+                      {!readOnly && (
+                        <div className="notification-item-actions">
+                          <button
+                            className={'button ' + (item.read ? '' : 'notification-read-button')}
+                            disabled={disabled}
+                            onClick={() => mark(item)}
+                          >
+                            <Mail size={14} /> {item.read ? 'Mark unread' : 'Mark as read'}
+                          </button>
+                          <button
+                            className="button notification-icon-button"
+                            title="Delete notification"
+                            aria-label={'Delete ' + item.text}
+                            disabled={disabled}
+                            onClick={() => deleteAlerts([item._id])}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  </Fragment>
+                )
+              })}
             </ul>
           ) : (
             <Empty>
@@ -358,6 +463,7 @@ export function NotificationInbox({
           )}
         </section>
       </div>
+      {mobileNavigation}
     </Dialog>
   )
 }

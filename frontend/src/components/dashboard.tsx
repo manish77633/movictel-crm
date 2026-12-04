@@ -1,5 +1,6 @@
 'use client'
 import { useId } from 'react'
+import Image from 'next/image'
 import {
   AreaChart,
   Area,
@@ -14,11 +15,13 @@ import {
   CalendarDays,
   CalendarPlus,
   ChartNoAxesCombined,
+  ChevronRight,
   CircleDot,
   Facebook,
   Instagram,
   MessageCircle,
   Phone,
+  Pencil,
   Plus,
   UsersRound,
 } from 'lucide-react'
@@ -122,6 +125,40 @@ export function ContactLinks({ phone }: { phone?: string }) {
   )
 }
 
+export function LeadRowHeading({
+  row,
+  index,
+  onOpen,
+}: {
+  row: Lead
+  index?: number
+  onOpen?: () => void
+}) {
+  const content = (
+    <>
+      <Avatar name={row.name} index={index} />
+      <span className="lead-row-name">
+        <strong>{row.name}</strong>
+        <small>{row.company || row.email || 'Individual'}</small>
+      </span>
+      <Status value={row.status} />
+      {onOpen && <ChevronRight size={17} aria-hidden="true" />}
+    </>
+  )
+  return onOpen ? (
+    <button
+      type="button"
+      className="lead-row-heading"
+      onClick={onOpen}
+      aria-label={'Open lead ' + row.name + ', ' + row.status}
+    >
+      {content}
+    </button>
+  ) : (
+    <div className="lead-row-heading">{content}</div>
+  )
+}
+
 export function LeadTable({
   rows,
   onOpen,
@@ -130,6 +167,7 @@ export function LeadTable({
   onSelect,
   assignees,
   onFollowUp,
+  onEdit,
 }: {
   rows: Lead[]
   onOpen?: (id: string) => void
@@ -138,95 +176,205 @@ export function LeadTable({
   onSelect?: (id: string) => void
   assignees?: Record<string, string>
   onFollowUp?: (id: string) => void
+  onEdit?: (id: string) => void
 }) {
   if (!rows.length) return <Empty icon={UsersRound}>No leads match this view.</Empty>
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            {selection && (
-              <th scope="col">
-                <span className="sr-only">Select</span>
-              </th>
-            )}
-            <th>Customer</th>
-            {!preview && <th>Phone</th>}
-            <th>Source</th>
-            <th>Campaign</th>
-            {assignees && <th>Assigned to</th>}
-            <th>Status</th>
-            {assignees && <th>Last contacted</th>}
-            <th>Lead received</th>
-            {onFollowUp && <th>Actions</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => (
-            <tr key={row._id}>
+    <>
+      <ul className="mobile-leads">
+        {rows.map((row, index) => (
+          <li key={row._id}>
+            <div className="mobile-lead-main">
               {selection && (
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={'Select ' + row.name}
-                    checked={selection.includes(row._id)}
-                    onChange={() => onSelect?.(row._id)}
-                  />
-                </td>
+                <input
+                  type="checkbox"
+                  aria-label={'Select ' + row.name}
+                  checked={selection.includes(row._id)}
+                  onChange={() => onSelect?.(row._id)}
+                />
               )}
-              <td>
-                <div className="customer">
-                  <Avatar name={row.name} index={index} />
+              <LeadRowHeading row={row} index={index} onOpen={onOpen && (() => onOpen(row._id))} />
+            </div>
+            {(assignees || onFollowUp) && (
+              <details className="mobile-lead-details">
+                <summary>Lead info and actions</summary>
+                <dl>
+                  {!preview && (
+                    <div>
+                      <dt>Phone</dt>
+                      <dd className="lead-phone">
+                        {row.phone || '—'} <ContactLinks phone={row.phone} />
+                      </dd>
+                    </div>
+                  )}
                   <div>
-                    {onOpen ? (
-                      <button className="text-button" onClick={() => onOpen(row._id)}>
-                        {row.name}
-                      </button>
-                    ) : (
-                      <strong>{row.name}</strong>
-                    )}
-                    <small>{row.company || row.email || 'Individual'}</small>
+                    <dt>Source</dt>
+                    <dd>
+                      {row.source === 'Google Sheets' ? (
+                        <span className="source">
+                          <Image
+                            src="/google-sheets-mark.png"
+                            alt=""
+                            width={14}
+                            height={14}
+                            unoptimized
+                          />
+                          {row.source}
+                        </span>
+                      ) : (
+                        <Source name={row.source} />
+                      )}
+                    </dd>
                   </div>
+                  <div>
+                    <dt>Campaign</dt>
+                    <dd>{row.campaignSheetName || row.campaign || '—'}</dd>
+                  </div>
+                  {assignees && (
+                    <>
+                      <div>
+                        <dt>Assigned to</dt>
+                        <dd>
+                          {row.assignedTo ? assignees[row.assignedTo] || 'Assigned' : 'Unassigned'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Last contacted</dt>
+                        <dd>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</dd>
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <dt>Lead received</dt>
+                    <dd>
+                      <LeadTimestamp lead={row} />
+                    </dd>
+                  </div>
+                  {row.updatedAt && (
+                    <div>
+                      <dt>Last modified</dt>
+                      <dd>
+                        <time dateTime={row.updatedAt}>
+                          {leadDateTime.format(new Date(row.updatedAt))}
+                        </time>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                <div className="mobile-lead-actions">
+                  {onFollowUp && (
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => onFollowUp(row._id)}
+                      aria-label={'Schedule follow-up for ' + row.name}
+                    >
+                      <CalendarPlus size={15} /> Follow-up
+                    </button>
+                  )}
+                  {onEdit && (
+                    <button
+                      type="button"
+                      className="button"
+                      onClick={() => onEdit(row._id)}
+                      aria-label={'Edit ' + row.name}
+                    >
+                      <Pencil size={15} /> Edit lead
+                    </button>
+                  )}
                 </div>
-              </td>
-              {!preview && (
+              </details>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="table-wrap lead-table">
+        <table>
+          <thead>
+            <tr>
+              {selection && (
+                <th scope="col">
+                  <span className="sr-only">Select</span>
+                </th>
+              )}
+              <th>Customer</th>
+              {!preview && <th>Phone</th>}
+              <th>Source</th>
+              <th>Campaign</th>
+              {assignees && <th>Assigned to</th>}
+              <th>Status</th>
+              {assignees && <th>Last contacted</th>}
+              <th>Lead received</th>
+              {onFollowUp && <th>Actions</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={row._id}>
+                {selection && (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={'Select ' + row.name}
+                      checked={selection.includes(row._id)}
+                      onChange={() => onSelect?.(row._id)}
+                    />
+                  </td>
+                )}
                 <td>
-                  <div className="lead-phone">
-                    {row.phone || '—'}
-                    <ContactLinks phone={row.phone} />
+                  <div className="customer">
+                    <Avatar name={row.name} index={index} />
+                    <div>
+                      {onOpen ? (
+                        <button className="text-button" onClick={() => onOpen(row._id)}>
+                          {row.name}
+                        </button>
+                      ) : (
+                        <strong>{row.name}</strong>
+                      )}
+                      <small>{row.company || row.email || 'Individual'}</small>
+                    </div>
                   </div>
                 </td>
-              )}
-              <td>
-                <Source name={row.source} />
-              </td>
-              <td>{row.campaignSheetName || row.campaign || '—'}</td>
-              {assignees && (
-                <td>{row.assignedTo ? assignees[row.assignedTo] || 'Assigned' : 'Unassigned'}</td>
-              )}
-              <td>
-                <Status value={row.status} />
-              </td>
-              {assignees && <td>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</td>}
-              <td>
-                <LeadTimestamp lead={row} />
-              </td>
-              {onFollowUp && (
+                {!preview && (
+                  <td>
+                    <div className="lead-phone">
+                      {row.phone || '—'}
+                      <ContactLinks phone={row.phone} />
+                    </div>
+                  </td>
+                )}
                 <td>
-                  <button
-                    className="button"
-                    onClick={() => onFollowUp(row._id)}
-                    aria-label={'Schedule follow-up for ' + row.name}
-                  >
-                    <CalendarPlus size={15} /> Follow-up
-                  </button>
+                  <Source name={row.source} />
                 </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+                <td>{row.campaignSheetName || row.campaign || '—'}</td>
+                {assignees && (
+                  <td>{row.assignedTo ? assignees[row.assignedTo] || 'Assigned' : 'Unassigned'}</td>
+                )}
+                <td>
+                  <Status value={row.status} />
+                </td>
+                {assignees && <td>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</td>}
+                <td>
+                  <LeadTimestamp lead={row} />
+                </td>
+                {onFollowUp && (
+                  <td>
+                    <button
+                      className="button"
+                      onClick={() => onFollowUp(row._id)}
+                      aria-label={'Schedule follow-up for ' + row.name}
+                    >
+                      <CalendarPlus size={15} /> Follow-up
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   )
 }
 export function Dashboard({
@@ -299,7 +447,7 @@ export function Dashboard({
           </div>
         ))}
       </div>
-      <div className="dashboard-grid">
+      <div className="dashboard-grid dashboard-charts">
         <section className="surface">
           <header>
             <div>
@@ -425,8 +573,9 @@ export function Dashboard({
           </div>
         </>
       ) : (
-        <section className="surface">
+        <section className="surface recent-leads">
           <header>
+            <UsersRound size={20} className="recent-leads-icon" aria-hidden="true" />
             <div>
               <h2>Recent leads</h2>
               <p>Latest contacts in your workspace</p>

@@ -276,6 +276,7 @@ export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdi
   }
   return {
     data,
+    demoLoaded: loaded,
     account,
     workspace,
     scope,

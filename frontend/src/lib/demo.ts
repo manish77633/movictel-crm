@@ -19,6 +19,7 @@ export type Lead = {
   sheetReceivedTime?: string
   receivedAt?: string
   createdAt: string
+  updatedAt?: string
   contactedAt?: string
   answers?: Record<string, unknown>
 }

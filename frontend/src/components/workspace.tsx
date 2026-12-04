@@ -7,6 +7,10 @@ import {
   AudioLines,
   Bell,
   CalendarDays,
+  CalendarPlus,
+  Clock3,
+  FileText,
+  StickyNote,
   ChevronDown,
   ChevronsUpDown,
   CircleHelp,
@@ -14,6 +18,11 @@ import {
   ChartNoAxesCombined,
   ContactRound,
   LayoutDashboard,
+  Layers3,
+  Megaphone,
+  ListFilter,
+  ListOrdered,
+  ChevronRight,
   Columns3,
   ExternalLink,
   Eye,
@@ -28,12 +37,14 @@ import {
   RefreshCw,
   Sheet,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   UserMinus,
   UserPlus,
   KeyRound,
   UsersRound,
+  X,
 } from 'lucide-react'
 import { api, apiRequest, clientPreviewLink } from '../lib/api'
 import {
@@ -55,6 +66,7 @@ import {
   shortDate,
 } from './dashboard'
 import { Pipeline } from './pipeline'
+import { LeadFilter } from './lead-filter'
 import {
   ClientPreviewContext,
   useApi,
@@ -91,7 +103,15 @@ const navigation = [
   ['Team', UsersRound],
   ['Settings', Settings],
 ] as const
+const adminTabs = [
+  ['Workspaces', Layers3],
+  ['Clients', UsersRound],
+  ['Campaigns', Megaphone],
+  ['Access', KeyRound],
+] as const
+
 type View = (typeof navigation)[number][0]
+const primaryViews: readonly View[] = ['Overview', 'Leads', 'Pipeline', 'Support', 'Settings']
 function saveLead(input: Record<string, string>) {
   const phone = input.phone.replace(/[\s().-]/g, '')
   if (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) {
@@ -211,6 +231,7 @@ function WorkspaceContent() {
   const [requestedView, setView] = useState<View | undefined>(
     () => navigation.find(([name]) => name === requested)?.[0],
   )
+  const [adminTab, setAdminTab] = useState<(typeof adminTabs)[number][0]>('Workspaces')
   const [drawer, setDrawer] = useState(false),
     [collapsed, setCollapsed] = useState(false)
   const requestedLead = params.get('lead')
@@ -528,6 +549,14 @@ function WorkspaceContent() {
     close()
     if (fromInbox) setDialog('notifications')
   }
+  function archiveLead(id: string) {
+    if (!confirm('Archive this lead?')) return
+    run(async () => {
+      await change('/leads/' + id, 'DELETE', {}, 'Lead archived')
+      setSelection((current) => current.filter((item) => item !== id))
+      close()
+    })
+  }
   async function exportLeads() {
     let blob: Blob
     if (demo) {
@@ -554,6 +583,7 @@ function WorkspaceContent() {
     link.click()
     setTimeout(() => URL.revokeObjectURL(href), 1000)
   }
+  if (demo && !state.demoLoaded) return <p>Loading workspace…</p>
   if (!demo && !scope)
     return (
       <main className="account">
@@ -614,8 +644,62 @@ function WorkspaceContent() {
         </section>
       </main>
     )
+  function navigate(next: View) {
+    setSearch('')
+    go(next)
+    if (next !== view && window.matchMedia('(max-width: 720px)').matches) {
+      window.scrollTo(0, 0)
+    }
+  }
+
+  function switchWorkspace(item: { _id: string; role: string }) {
+    setSelectedSheet('')
+    state.setSelected(item._id)
+    go(crmAdmin && ['owner', 'admin'].includes(item.role) ? 'Admin panel' : 'Overview')
+  }
+
+  function mobileTabs(inNotificationInbox = false) {
+    return (
+      <nav
+        className={'mobile-tabs' + (inNotificationInbox ? ' notification-mobile-tabs' : '')}
+        aria-label="Primary workspace tabs"
+      >
+        {navigation
+          .filter(([name]) => primaryViews.includes(name) && (name !== 'Support' || canUseSupport))
+          .map(([name, Icon]) => {
+            const tab = name === 'Settings' && adminPanel ? 'Admin panel' : name
+            const TabIcon = tab === 'Admin panel' ? ShieldCheck : Icon
+            const label =
+              tab === 'Admin panel'
+                ? 'Admin'
+                : tab === 'Support' && !adminPanel
+                  ? 'Report an issue'
+                  : tab
+            return (
+              <button
+                key={tab}
+                type="button"
+                aria-current={!inNotificationInbox && view === tab ? 'page' : undefined}
+                onClick={() => navigate(tab)}
+              >
+                <TabIcon size={20} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            )
+          })}
+      </nav>
+    )
+  }
+
   return (
-    <div className={'app-shell ' + (collapsed ? 'collapsed ' : '') + (drawer ? 'drawer-open' : '')}>
+    <div
+      className={
+        'app-shell ' +
+        (collapsed ? 'collapsed ' : '') +
+        (drawer ? 'drawer-open ' : '') +
+        (view === 'Support' ? 'support-workspace' : '')
+      }
+    >
       {drawer && (
         <button
           className="mobile-scrim"
@@ -623,7 +707,16 @@ function WorkspaceContent() {
           onClick={() => setDrawer(false)}
         />
       )}
-      <aside className="sidebar">
+      <aside
+        id="workspace-navigation"
+        className="sidebar"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            setDrawer(false)
+            document.getElementById('mobile-menu-toggle')?.focus()
+          }
+        }}
+      >
         <div className="sidebar-brand">
           <Link href="/" className="brand">
             <AudioLines size={22} />
@@ -636,6 +729,16 @@ function WorkspaceContent() {
             onClick={() => setCollapsed(!collapsed)}
           >
             <PanelLeftClose size={16} />
+          </button>
+          <button
+            className="icon-button mobile-drawer-close"
+            aria-label="Close navigation"
+            onClick={() => {
+              setDrawer(false)
+              document.getElementById('mobile-menu-toggle')?.focus()
+            }}
+          >
+            <X size={20} />
           </button>
         </div>
         <button
@@ -673,10 +776,7 @@ function WorkspaceContent() {
                       ? 'Report an issue'
                       : name
                 }
-                onClick={() => {
-                  setSearch('')
-                  go(name)
-                }}
+                onClick={() => navigate(name)}
               >
                 <Icon size={17} />
                 <span>{name === 'Support' && !adminPanel ? 'Report an issue' : name}</span>
@@ -718,23 +818,48 @@ function WorkspaceContent() {
         </div>
       </aside>
       <div className="app-main">
-        <header className="topbar">
+        <header className={'topbar' + (view === 'Leads' ? ' topbar-leads' : '')}>
           <div className="top-title">
             <button
+              id="mobile-menu-toggle"
               className="icon-button mobile-menu"
+              aria-expanded={drawer}
+              aria-controls="workspace-navigation"
               aria-label="Open navigation"
               title="Open navigation"
-              onClick={() => setDrawer(true)}
+              onClick={() => {
+                setDrawer(true)
+                requestAnimationFrame(() => {
+                  document.querySelector<HTMLButtonElement>('.mobile-drawer-close')?.focus()
+                })
+              }}
             >
               <Menu size={22} />
             </button>
-            <span>{view}</span>
+            <span className="desktop-view-title">{view}</span>
+            <Link href="/" className="brand mobile-brand">
+              <AudioLines size={19} />
+              <span>movictel-crm</span>
+            </Link>
             {demo && <span className="demo-label">Demo · Simulated data</span>}
           </div>
           <div className="top-actions">
+            {view !== 'Leads' && (
+              <button
+                className="icon-button mobile-search"
+                aria-label="Search leads"
+                onClick={() => {
+                  go('Leads')
+                  requestAnimationFrame(() => document.getElementById('workspace-search')?.focus())
+                }}
+              >
+                <Search size={18} />
+              </button>
+            )}
             <label className="search">
               <Search size={16} />
               <input
+                id="workspace-search"
                 aria-label="Search leads"
                 placeholder="Search leads…"
                 value={search}
@@ -847,7 +972,7 @@ function WorkspaceContent() {
               </section>
             )}
           {(view === 'Overview' || view === 'Analytics') && (
-            <>
+            <div className={'report-layout' + (view === 'Overview' ? ' overview-layout' : '')}>
               <div className="date-row">
                 <CalendarDays size={15} />
                 <select
@@ -898,7 +1023,9 @@ function WorkspaceContent() {
                 <div className="dashboard-grid overview-bottom">
                   <section className="surface">
                     <header>
-                      <h2>Upcoming follow-ups</h2>
+                      <h2>
+                        <CalendarDays aria-hidden="true" /> Upcoming follow-ups
+                      </h2>
                       <button className="text-button" onClick={() => go('Follow-ups')}>
                         View all
                       </button>
@@ -922,7 +1049,9 @@ function WorkspaceContent() {
                   </section>
                   <section className="surface">
                     <header>
-                      <h2>Recent activity</h2>
+                      <h2>
+                        <ChartNoAxesCombined aria-hidden="true" /> Recent activity
+                      </h2>
                       {adminPanel && (
                         <button className="text-button" onClick={() => go('Admin panel')}>
                           Admin panel
@@ -943,7 +1072,7 @@ function WorkspaceContent() {
                   </section>
                 </div>
               )}
-            </>
+            </div>
           )}
           {(view === 'Leads' || view === 'Pipeline') && (
             <>
@@ -969,65 +1098,72 @@ function WorkspaceContent() {
                   )}
                 </div>
               </div>
-              <div className="toolbar filters">
+              <div className="toolbar filters mobile-lead-filters">
                 {view === 'Leads' && (
-                  <select
-                    aria-label="Status filter"
+                  <LeadFilter
+                    label="Status"
+                    accessibleLabel="Status filter"
+                    icon={ListFilter}
                     value={status}
-                    onChange={(e) => {
-                      setStatus(e.target.value)
+                    options={[
+                      { value: '', label: 'All statuses' },
+                      ...stages.map((stage) => ({ value: stage, label: stage })),
+                    ]}
+                    onChange={(value) => {
+                      setStatus(value)
                       setPage(1)
                     }}
-                  >
-                    <option value="">All statuses</option>
-                    {stages.map((stage) => (
-                      <option key={stage}>{stage}</option>
-                    ))}
-                  </select>
+                  />
                 )}
-                <select
-                  aria-label="Source filter"
+                <LeadFilter
+                  label="Source"
+                  accessibleLabel="Source filter"
+                  icon={Layers3}
                   value={source}
-                  onChange={(e) => {
-                    setSource(e.target.value)
+                  options={[
+                    { value: '', label: 'All sources' },
+                    ...['Google Sheets', 'Manual'].map((item) => ({ value: item, label: item })),
+                  ]}
+                  onChange={(value) => {
+                    setSource(value)
                     setPage(1)
                   }}
-                >
-                  <option value="">All sources</option>
-                  {['Google Sheets', 'Manual'].map((item) => (
-                    <option key={item}>{item}</option>
-                  ))}
-                </select>
+                />
                 {(canManage || canUseTeam) && (
-                  <select
-                    aria-label="Assignee filter"
+                  <LeadFilter
+                    label="Assignee"
+                    accessibleLabel="Assignee filter"
+                    icon={UsersRound}
                     value={agent}
-                    onChange={(e) => {
-                      setAgent(e.target.value)
+                    options={[
+                      { value: '', label: 'All assignees' },
+                      ...members.map((member) => ({
+                        value: member.userId,
+                        label: member.user?.name || member.role,
+                      })),
+                    ]}
+                    onChange={(value) => {
+                      setAgent(value)
                       setPage(1)
                     }}
-                  >
-                    <option value="">All assignees</option>
-                    {members.map((m) => (
-                      <option value={m.userId} key={m._id}>
-                        {m.user?.name || m.role}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 )}
                 {view === 'Leads' && (
-                  <select
-                    aria-label="Sort leads"
+                  <LeadFilter
+                    label="Sort"
+                    accessibleLabel="Sort leads"
+                    icon={ListOrdered}
                     value={sort}
-                    onChange={(e) => {
-                      setSort(e.target.value)
+                    options={[
+                      { value: 'newest', label: 'Newest first' },
+                      { value: 'oldest', label: 'Oldest first' },
+                      { value: 'name', label: 'Name' },
+                    ]}
+                    onChange={(value) => {
+                      setSort(value)
                       setPage(1)
                     }}
-                  >
-                    <option value="newest">Newest first</option>
-                    <option value="oldest">Oldest first</option>
-                    <option value="name">Name</option>
-                  </select>
+                  />
                 )}
               </div>
               {batch && view === 'Leads' && (
@@ -1083,6 +1219,14 @@ function WorkspaceContent() {
                         ? (id) => {
                             setSelectedLead(id)
                             setDialog('schedule')
+                          }
+                        : undefined
+                    }
+                    onEdit={
+                      canEdit
+                        ? (id) => {
+                            open(id)
+                            setDialog('edit')
                           }
                         : undefined
                     }
@@ -1189,16 +1333,75 @@ function WorkspaceContent() {
             </>
           )}
           {view === 'Admin panel' && adminPanel && scope && (
-            <>
-              <div className="page-title">
+            <div className="admin-panel-layout" data-admin-tab={adminTab}>
+              <div className="page-title admin-page-title">
                 <div>
                   <h1>Admin panel</h1>
                   <p>Manage campaign sheets and client access for {workspace?.name}.</p>
                 </div>
-                <button className="button" onClick={() => setDialog('workspaces')}>
+                <Settings className="mobile-admin-art mobile-admin-only" aria-hidden="true" />
+                <button
+                  className="button desktop-workspace-button"
+                  onClick={() => setDialog('workspaces')}
+                >
                   <Settings size={15} /> Workspaces
                 </button>
               </div>
+              <nav className="mobile-admin-tabs mobile-admin-only" aria-label="Admin sections">
+                {adminTabs.map(([label, Icon]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={adminTab === label}
+                    onClick={() => setAdminTab(label)}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </nav>
+              <section className="surface panel mobile-admin-workspaces mobile-admin-only">
+                <header>
+                  <div>
+                    <h2>Workspaces</h2>
+                    <p>Switch between workspaces you can access.</p>
+                  </div>
+                  <button className="button primary" onClick={() => setDialog('workspaces')}>
+                    <Plus size={16} /> Create workspace
+                  </button>
+                </header>
+                <ul className="row-list">
+                  {account.data?.rows.map((item) => (
+                    <li key={item._id}>
+                      <button
+                        type="button"
+                        className="admin-workspace-row"
+                        aria-current={item._id === scope ? 'true' : undefined}
+                        onClick={() => switchWorkspace(item)}
+                      >
+                        <Avatar name={item.name} />
+                        <span className="admin-workspace-name">
+                          <strong>{item.name}</strong>
+                          <small>{item.role}</small>
+                        </span>
+                        {item._id === scope ? (
+                          <span className="admin-mobile-status">
+                            <CircleCheck size={13} /> Current
+                          </span>
+                        ) : (
+                          <ChevronRight size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  className="text-button admin-manage-workspaces"
+                  onClick={() => setDialog('workspaces')}
+                >
+                  Manage workspaces
+                </button>
+              </section>
               {supportCount > 0 && (
                 <section className="surface campaign-toolbar">
                   <div className="toolbar">
@@ -1214,19 +1417,24 @@ function WorkspaceContent() {
                   </button>
                 </section>
               )}
-              <GoogleSheets
-                key={scope}
-                scope={scope}
-                refresh={async () => {
-                  await state.refreshWorkspace()
-                }}
-              />
-              <section className="surface panel">
+              <div className="admin-campaigns">
+                <GoogleSheets
+                  key={scope}
+                  scope={scope}
+                  refresh={async () => {
+                    await state.refreshWorkspace()
+                  }}
+                />
+              </div>
+              <section className="surface panel admin-client-panel">
                 <div className="page-title">
-                  <h2>Client access</h2>
+                  <h2>
+                    <span className="admin-client-access-title">Client access</span>
+                    <span className="admin-client-list-title mobile-admin-only">Clients</span>
+                  </h2>
                   <div className="toolbar">
                     <button
-                      className="button"
+                      className="button admin-access-action"
                       onClick={() => {
                         setClientCampaignIds([])
                         setClientTabs({})
@@ -1236,7 +1444,7 @@ function WorkspaceContent() {
                       <KeyRound size={15} /> Grant access
                     </button>
                     <button
-                      className="button primary"
+                      className="button primary admin-client-action"
                       onClick={() => {
                         setClientCampaignIds([])
                         setClientTabs({})
@@ -1247,7 +1455,15 @@ function WorkspaceContent() {
                     </button>
                   </div>
                 </div>
-                <p>Choose the campaigns each client can see in this workspace.</p>
+                <p className="admin-client-access-title">
+                  Choose the campaigns each client can see in this workspace.
+                </p>
+                <p className="admin-client-list-title mobile-admin-only">
+                  Manage client profiles and open their dashboards.
+                </p>
+                {!members.some(
+                  (member) => member.role === 'client' && !member.clientTeamOwnerId,
+                ) && <p className="mobile-admin-only">No clients in this workspace yet.</p>}
                 <ul className="row-list">
                   {members
                     .filter((member) => member.role === 'client' && !member.clientTeamOwnerId)
@@ -1261,13 +1477,13 @@ function WorkspaceContent() {
                           </div>
                         </div>
                         <div className="toolbar">
-                          <small>
+                          <small className="admin-client-campaign-count">
                             {member.campaignSheetIds
                               ? member.campaignSheetIds.length + ' selected'
                               : 'All campaigns'}
                           </small>
                           <Link
-                            className="button"
+                            className="button admin-client-action"
                             href={clientPreviewLink(scope, member._id)}
                             target="_blank"
                             rel="noopener"
@@ -1276,7 +1492,7 @@ function WorkspaceContent() {
                             <ExternalLink size={15} /> Open
                           </Link>
                           <button
-                            className="button"
+                            className="button admin-client-action"
                             aria-label={'Edit details for ' + (member.user?.name || 'client')}
                             onClick={() => {
                               setEditingClient(member)
@@ -1286,7 +1502,7 @@ function WorkspaceContent() {
                             <Pencil size={15} /> Edit details
                           </button>
                           <button
-                            className="button"
+                            className="button admin-access-action"
                             onClick={() => {
                               setEditingClient(member)
                               setClientCampaignIds(member.campaignSheetIds ?? null)
@@ -1304,7 +1520,7 @@ function WorkspaceContent() {
                             <SlidersHorizontal size={15} /> Campaigns
                           </button>
                           <button
-                            className="button"
+                            className="button admin-access-action"
                             aria-label="Remove workspace access"
                             onClick={() => {
                               if (confirm('Remove this client from this workspace?'))
@@ -1321,7 +1537,7 @@ function WorkspaceContent() {
                             <UserMinus size={15} /> Revoke
                           </button>
                           <button
-                            className="button danger"
+                            className="button danger admin-client-action"
                             aria-label="Delete client account"
                             onClick={() => {
                               if (
@@ -1346,7 +1562,7 @@ function WorkspaceContent() {
                     ))}
                 </ul>
               </section>
-            </>
+            </div>
           )}
           {view === 'Team' && canUseTeam && (
             <>
@@ -1430,7 +1646,6 @@ function WorkspaceContent() {
               admin={adminPanel}
               threads={supportThreads}
               refresh={state.refreshWorkspace}
-              onSent={() => setSuccess('Message sent.')}
             />
           )}
           {view === 'Settings' && (
@@ -1495,6 +1710,7 @@ function WorkspaceContent() {
             </>
           )}
         </main>
+        {mobileTabs()}
       </div>
       {dialog === 'team-member' && canCreateTeamMember && (
         <Dialog title="Create team account" onClose={close}>
@@ -1548,54 +1764,85 @@ function WorkspaceContent() {
         </Dialog>
       )}
       {dialog === 'details' && (
-        <Dialog title={row?.name || 'Lead details'} onClose={closeLeadDetails}>
+        <Dialog
+          title={row?.name || 'Lead details'}
+          onClose={closeLeadDetails}
+          mobilePageTitle="Lead details"
+          className="lead-details-dialog"
+        >
           {details && row ? (
             <>
-              <div className="lead-summary">
-                <Avatar name={row.name} />
-                <div>
-                  <strong>{row.company || row.name}</strong>
-                  <small>
-                    {[row.phone, row.email].filter(Boolean).join(' · ') || 'No contact information'}
-                  </small>
+              <div className="lead-profile">
+                <div className="lead-summary">
+                  <Avatar name={row.name} />
+                  <div>
+                    <strong className="lead-profile-name">{row.name}</strong>
+                    {row.company && <small className="lead-profile-company">{row.company}</small>}
+                    <small>
+                      {[row.phone, row.email].filter(Boolean).join(' · ') ||
+                        'No contact information'}
+                    </small>
+                  </div>
+                  <Status value={row.status} />
                 </div>
-                <Status value={row.status} />
-              </div>
-              {canEdit && (
-                <div className="toolbar">
-                  <ContactLinks phone={row.phone} />
-                  <button className="button" onClick={() => setDialog('edit')}>
-                    Edit lead
-                  </button>
-                  <button className="button" onClick={() => setDialog('schedule')}>
-                    Schedule follow-up
-                  </button>
-                </div>
-              )}
-              <div className="detail-block">
-                <h3>Lead information</h3>
-                <p>
-                  <strong>Lead received</strong> <LeadTimestamp lead={row} />
-                </p>
-                <p>
-                  {row.source}
-                  {(row.campaignSheetName || row.campaign) &&
-                    ' · ' + (row.campaignSheetName || row.campaign)}
-                </p>
-                {row.company && (
-                  <p>
-                    <strong>Company</strong> {row.company}
-                  </p>
+                {canEdit && (
+                  <div className="toolbar lead-profile-actions">
+                    <ContactLinks phone={row.phone} />
+                    <button className="button" onClick={() => setDialog('edit')}>
+                      <Pencil className="lead-profile-action-icon" size={16} aria-hidden="true" />{' '}
+                      Edit lead
+                    </button>
+                    <button
+                      className="button lead-profile-schedule"
+                      onClick={() => setDialog('schedule')}
+                    >
+                      <CalendarPlus
+                        className="lead-profile-action-icon"
+                        size={17}
+                        aria-hidden="true"
+                      />{' '}
+                      Schedule follow-up
+                    </button>
+                  </div>
                 )}
+              </div>
+              <div className="detail-block">
+                <h3>
+                  <FileText aria-hidden="true" /> Lead information
+                </h3>
+                <dl className="lead-info-summary">
+                  <div>
+                    <dt>Lead received</dt>
+                    <dd>
+                      <LeadTimestamp lead={row} />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Source</dt>
+                    <dd>{row.source}</dd>
+                  </div>
+                  {(row.campaignSheetName || row.campaign) && (
+                    <div>
+                      <dt>Campaign</dt>
+                      <dd>{row.campaignSheetName || row.campaign}</dd>
+                    </div>
+                  )}
+                </dl>
                 {!!row.sheetFields?.length && (
-                  <dl className="lead-sheet-fields">
-                    {row.sheetFields.map(({ label, value }, index) => (
-                      <div key={index}>
-                        <dt>{label}</dt>
-                        <dd>{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <details className="lead-sheet-details">
+                    <summary>
+                      <Sheet size={16} aria-hidden="true" /> Imported fields{' '}
+                      <span>{row.sheetFields.length}</span>
+                    </summary>
+                    <dl className="lead-sheet-fields">
+                      {row.sheetFields.map(({ label, value }, index) => (
+                        <div key={index}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
                 )}
                 {!!row.tags?.length && (
                   <div className="toolbar">
@@ -1642,7 +1889,9 @@ function WorkspaceContent() {
                 )}
               </div>
               <div className="detail-block">
-                <h3>Notes</h3>
+                <h3>
+                  <StickyNote aria-hidden="true" /> Notes
+                </h3>
                 {canEdit && (
                   <ActionForm
                     label="Add note"
@@ -1659,7 +1908,9 @@ function WorkspaceContent() {
                 ))}
               </div>
               <div className="detail-block">
-                <h3>Follow-ups</h3>
+                <h3>
+                  <CalendarDays aria-hidden="true" /> Follow-ups
+                </h3>
                 {details.followUps.length ? (
                   details.followUps.map((task) => (
                     <div className="detail-task" key={task._id}>
@@ -1701,7 +1952,9 @@ function WorkspaceContent() {
                 )}
               </div>
               <div className="detail-block">
-                <h3>Timeline</h3>
+                <h3>
+                  <Clock3 aria-hidden="true" /> Timeline
+                </h3>
                 {details.activities.length ? (
                   details.activities.map((item) => (
                     <p key={item._id}>
@@ -1713,16 +1966,7 @@ function WorkspaceContent() {
                 )}
               </div>
               {canManage && (
-                <button
-                  className="button danger"
-                  onClick={() => {
-                    if (confirm('Archive this lead?'))
-                      run(async () => {
-                        await change('/leads/' + row._id, 'DELETE', {}, 'Lead archived')
-                        close()
-                      })
-                  }}
-                >
+                <button className="button danger" onClick={() => archiveLead(row._id)}>
                   Archive lead
                 </button>
               )}
@@ -1734,21 +1978,30 @@ function WorkspaceContent() {
           )}
         </Dialog>
       )}
-      {dialog === 'edit' && row && (
+      {dialog === 'edit' && (
         <Dialog title="Edit lead" onClose={() => setDialog('details')}>
-          <ActionForm
-            onSave={async (input) => {
-              const lead = saveLead(input)
-              const { phone, ...details } = lead
-              await change('/leads/' + row._id, 'PATCH', {
-                ...details,
-                ...(input.phone !== (row.phone || '') && { phone }),
-              })
-              setDialog('details')
-            }}
-          >
-            <LeadFields row={row} />
-          </ActionForm>
+          {row ? (
+            <ActionForm
+              onSave={async (input) => {
+                const lead = saveLead(input)
+                const { phone, ...details } = lead
+                await change('/leads/' + row._id, 'PATCH', {
+                  ...details,
+                  ...(input.phone !== (row.phone || '') && { phone }),
+                })
+                setDialog('details')
+              }}
+            >
+              <LeadFields row={row} />
+            </ActionForm>
+          ) : detailsQuery.isError ? (
+            <ErrorLine
+              message={detailsQuery.error.message}
+              retry={() => void detailsQuery.refetch()}
+            />
+          ) : (
+            <Empty loading>Loading lead…</Empty>
+          )}
         </Dialog>
       )}
       {dialog === 'schedule' && (
@@ -1796,7 +2049,7 @@ function WorkspaceContent() {
         </Dialog>
       )}
       {dialog === 'workspaces' && (
-        <Dialog title="Workspaces" onClose={close}>
+        <Dialog title="Workspaces" onClose={close} className="workspace-picker-dialog">
           {demo ? (
             <Empty>You are exploring the Orchard Studio demo.</Empty>
           ) : (
@@ -1804,22 +2057,14 @@ function WorkspaceContent() {
               <ul className="row-list">
                 {account.data?.rows.map((item) => (
                   <li key={item._id}>
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setSelectedSheet('')
-                        state.setSelected(item._id)
-                        go(
-                          crmAdmin && ['owner', 'admin'].includes(item.role)
-                            ? 'Admin panel'
-                            : 'Overview',
-                        )
-                      }}
-                    >
+                    <button className="text-button" onClick={() => switchWorkspace(item)}>
                       {item.name}
                     </button>
                     <div className="toolbar">
                       <span>{item.role}</span>
+                      {item._id === scope && (
+                        <span className="mobile-admin-only admin-mobile-status">Current</span>
+                      )}
                       {crmAdmin && item.role === 'owner' && (
                         <button
                           className="button danger"
@@ -2107,6 +2352,7 @@ function WorkspaceContent() {
               throw error
             }
           }}
+          mobileNavigation={mobileTabs(true)}
           emailSettings={
             canUseTeam ? () => go(canCreateTeamMember ? 'Team' : 'Settings') : undefined
           }
