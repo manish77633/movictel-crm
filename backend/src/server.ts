@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import mongoose from 'mongoose'
+import { connectDatabase, disconnectDatabase, pruneExpiredRecords } from './database.js'
 import { Server } from 'socket.io'
 import { app, log } from './app.js'
 import { allowsFrontendOrigin, env, required } from './config.js'
@@ -9,12 +9,10 @@ import { sessionCookieName, validSessionSlot } from './session-slot.js'
 import { startWorker } from './worker.js'
 import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
-import { prepareSheetConnections, syncDueSheets } from './sheet-sources.js'
+import { syncDueSheets } from './sheet-sources.js'
 
 required('ACCESS_SECRET')
-await mongoose.connect(required('MONGODB_URI'))
-await Promise.all(models.map((model) => model.init()))
-await prepareSheetConnections()
+await connectDatabase(models)
 await bootstrapAdmin()
 const server = createServer(app)
 const io = new Server(server, {
@@ -103,7 +101,15 @@ registerLeadDigestDispatcher(notifyDigestReady)
 pollDigests()
 sheetTimer.unref()
 pollSheets()
+const expiryTimer = setInterval(
+  () => {
+    void pruneExpiredRecords().catch(() => log.warn('Could not prune expired records.'))
+  },
+  60 * 60 * 1000,
+)
+expiryTimer.unref()
 async function shutdown() {
+  clearInterval(expiryTimer)
   clearInterval(sheetTimer)
   clearInterval(digestTimer)
   registerLeadDigestDispatcher()
@@ -112,7 +118,7 @@ async function shutdown() {
   io.close()
   await worker?.()
   await sheetSync
-  await mongoose.disconnect()
+  await disconnectDatabase()
 }
 process.once('SIGINT', () => void shutdown())
 process.once('SIGTERM', () => void shutdown())

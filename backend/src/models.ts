@@ -31,7 +31,7 @@ function collection<T extends Record<string, unknown>>(
   }
   const schema = new Schema<DocumentFields<T>>(
     definition as unknown as SchemaDefinition<DocumentFields<T>>,
-    { timestamps: true },
+    { timestamps: true, autoCreate: false, autoIndex: false, bufferCommands: false },
   )
   for (const [key, options] of indexes) schema.index(key, options)
   return model(name, schema)
@@ -204,7 +204,6 @@ export const SheetConnection = collection(
   },
   [[{ workspaceId: 1, spreadsheetId: 1, sheetId: 1, campaignName: 1 }, { unique: true }]],
 )
-SheetConnection.schema.set('autoIndex', false)
 export const SupportMessage = collection(
   'SupportMessage',
   { clientId: String, authorId: String, sender: String, text: String },

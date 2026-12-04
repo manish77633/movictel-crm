@@ -3,7 +3,7 @@ import cookieParser from 'cookie-parser'
 import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
 import { ZodError } from 'zod'
-import mongoose from 'mongoose'
+import { databaseHealthy } from './database.js'
 import pino from 'pino'
 import { auth, workspaces } from './auth.js'
 import { crm } from './crm.js'
@@ -22,8 +22,8 @@ export const app = express()
 app.disable('x-powered-by')
 if (env.TRUST_PROXY === '1') app.set('trust proxy', 1)
 app.use(helmet(), rateLimit({ windowMs: 60000, limit: 300 }))
-app.get('/api/v1/health', (_req, res) => {
-  const ready = mongoose.connection.readyState === 1
+app.get('/api/v1/health', async (_req, res) => {
+  const ready = await databaseHealthy()
   res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unavailable' })
 })
 if (!production)

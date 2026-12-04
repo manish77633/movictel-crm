@@ -1,11 +1,15 @@
 services:
-  mongo:
-    image: mongo:8.0
-    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
-    ports: ["127.0.0.1:27017:27017"]
-    volumes: ["mongo-data:/data/db"]
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: '1'
+      MARIADB_DATABASE: relay
+      MARIADB_USER: relay
+      MARIADB_PASSWORD: relay-local-development
+    ports: ["127.0.0.1:3306:3306"]
+    volumes: ["mariadb-data:/var/lib/mysql"]
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "try { if (!rs.status().ok) quit(1) } catch { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}); quit(1) }"]
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -20,5 +24,5 @@ services:
       timeout: 3s
       retries: 10
 volumes:
-  mongo-data:
+  mariadb-data:
   redis-data:

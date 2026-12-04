@@ -3,7 +3,8 @@ import test, { mock } from 'node:test'
 import nodemailer from 'nodemailer'
 import { createHmac, generateKeyPairSync } from 'node:crypto'
 import { createServer } from 'node:http'
-import mongoose from 'mongoose'
+import mysql from 'mysql2/promise'
+import { connectDatabase, disconnectDatabase } from './database.js'
 import { app } from './app.js'
 import {
   models,
@@ -161,15 +162,16 @@ test('verifies webhook subscriptions and rejects invalid signatures over HTTP', 
 })
 test(
   'registration, sessions, lead isolation, duplicate IDs and automation cancellation',
-  { skip: !process.env.TEST_MONGODB_URI },
+  { skip: !process.env.TEST_MYSQL_URL },
   async () => {
     const dbName = 'relay_test_' + Date.now()
     process.env.ACCESS_SECRET = 'synthetic-test-secret-only'
     process.env.LOCAL_SKIP_EMAIL = 'true'
-    await mongoose.connect(process.env.TEST_MONGODB_URI!, { dbName })
-    await Promise.all(models.map((model) => model.init()))
-    await SheetConnection.collection.createIndex({ workspaceId: 1 }, { unique: true })
-    await SheetConnection.collection.createIndex({ spreadsheetId: 1 }, { unique: true })
+    const databaseUrl = new URL(process.env.TEST_MYSQL_URL!)
+    const databaseAdmin = await mysql.createConnection(databaseUrl.toString())
+    await databaseAdmin.query('CREATE DATABASE ' + dbName)
+    databaseUrl.pathname = '/' + dbName
+    await connectDatabase(models, databaseUrl.toString())
     await prepareSheetConnections()
     const server = createServer(app)
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -1482,8 +1484,9 @@ test(
       assert.equal((await Message.findById(sent._id))?.status, 'read')
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
-      await mongoose.connection.dropDatabase()
-      await mongoose.disconnect()
+      await disconnectDatabase()
+      await databaseAdmin.query('DROP DATABASE ' + dbName)
+      await databaseAdmin.end()
     }
   },
 )

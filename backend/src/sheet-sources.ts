@@ -1,3 +1,4 @@
+import { transaction } from './database.js'
 import { Router } from 'express'
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
@@ -60,31 +61,7 @@ export function sheetAdminEmails() {
     .filter(Boolean)
 }
 
-export async function isSheetAdmin(userId: string) {
-  const addresses = sheetAdminEmails()
-  return (
-    addresses.length > 0 &&
-    Boolean(await User.exists({ _id: userId, verified: true, email: { $in: addresses } }))
-  )
-}
 export async function prepareSheetConnections() {
-  // Older deployments limited connections by workspace or by spreadsheet.
-  const indexes = await SheetConnection.collection.indexes().catch((error) => {
-    if (error.code === 26) return []
-    throw error
-  })
-  for (const index of indexes) {
-    if (
-      !index.name ||
-      !index.unique ||
-      Object.keys(index.key).length !== 1 ||
-      (index.key.workspaceId !== 1 && index.key.spreadsheetId !== 1)
-    )
-      continue
-    await SheetConnection.collection.dropIndex(index.name).catch((error) => {
-      if (error.code !== 27) throw error
-    })
-  }
   for await (const row of SheetConnection.find({ campaignName: { $exists: false } }).cursor()) {
     const campaignName = row.tabName || 'Google Sheets'
     await Lead.updateMany(
@@ -94,7 +71,6 @@ export async function prepareSheetConnections() {
     )
     await SheetConnection.updateOne({ _id: row._id }, { $set: { campaignName, legacyIds: true } })
   }
-  await SheetConnection.createIndexes()
   for await (const sheet of SheetConnection.find({ sheetId: { $type: 'number' } })
     .select('sheetId workspaceId')
     .cursor()) {
@@ -148,6 +124,14 @@ export async function prepareSheetConnections() {
       },
       { batchSize: 250 },
     )
+}
+
+export async function isSheetAdmin(userId: string) {
+  const addresses = sheetAdminEmails()
+  return (
+    addresses.length > 0 &&
+    Boolean(await User.exists({ _id: userId, verified: true, email: { $in: addresses } }))
+  )
 }
 
 function sheetLink(url: string) {
@@ -302,7 +286,7 @@ sheetSources.post('/', async (req, res) => {
   const data = await readSheet(parsed.spreadsheetId, tab)
   const settings = { ...connection, tabName: tab.title }
   const row = importNow
-    ? await mongoose.connection.transaction(async (session) => {
+    ? await transaction(async (session) => {
         const now = new Date()
         const [created] = await SheetConnection.create(
           [
@@ -375,7 +359,7 @@ sheetSources.patch('/:id/tabs', async (req, res) => {
   }
   const removed = previous.filter((tab) => !selected.has(tab.sheetId)).map((tab) => tab.sheetId)
   const now = new Date()
-  const totals = await mongoose.connection.transaction(async (session) => {
+  const totals = await transaction(async (session) => {
     const row = await SheetConnection.findOneAndUpdate(
       {
         _id: current._id,
@@ -444,7 +428,7 @@ sheetSources.patch('/:id', async (req, res) => {
   const data = await readSheet(spreadsheetId, tab)
   const now = new Date()
   const importGeneration = new mongoose.Types.ObjectId().toString()
-  const result = await mongoose.connection.transaction(async (session) => {
+  const result = await transaction(async (session) => {
     const row = await SheetConnection.findOneAndUpdate(
       {
         _id: current._id,
@@ -487,7 +471,7 @@ sheetSources.patch('/:id', async (req, res) => {
 
 sheetSources.delete('/:id', async (req, res) => {
   const campaignSheetId = id.parse(req.params.id)
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     const row = await SheetConnection.findOneAndDelete(
       {
         _id: campaignSheetId,
@@ -616,7 +600,7 @@ export async function importSheet(
         ...(await readSheet(row.spreadsheetId!, tab)),
       })
     }
-    const totals = await mongoose.connection.transaction(async (session) => {
+    const totals = await transaction(async (session) => {
       const result = await SheetConnection.updateOne(
         lease,
         { $unset: { leaseUntil: 1 } },

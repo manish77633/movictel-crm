@@ -2,9 +2,13 @@
 
 ## Data services
 
-Create a MongoDB Atlas replica set and a managed Redis instance with a no-eviction policy and persistence. Use TLS, application-specific credentials, and the network rules appropriate to the hosting services. Provide `MONGODB_URI` and `REDIS_URL` to the backend. The API initializes schema indexes during startup.
+Create an empty MySQL database in Hostinger and attach it to the Express API website. Set `DB_HOST=127.0.0.1`, `DB_PORT=3306`, and copy the full database name, username and password into `DB_NAME`, `DB_USER` and `DB_PASSWORD`. Alternatively set a single `DATABASE_URL` with the `mysql://` scheme. When present, the URL takes precedence. The API creates its InnoDB tables on startup. The new database starts empty and does not import the old MongoDB data.
+
+For background automation and WhatsApp jobs, configure a Redis instance with a no-eviction policy and persistence and set `REDIS_URL`. To run the CRM without that worker, set `RUN_WORKER=false`.
 
 ## Backend
+
+On Hostinger, use the repository root, Express, Node.js 24, build script `build:api` and entry file `backend/hostinger.cjs`. The frontend stays in its own Node.js website with project root `frontend`. Set the frontend's `API_ORIGIN` to the backend HTTPS URL and the backend's `FRONTEND_ORIGIN` to the frontend HTTPS URL. Configure the admin bootstrap values below before the first start on a fresh database.
 
 On Railway or Render, install the monorepo with `npm ci`, build with `npm run build -w backend`, and start using `npm run start -w backend`. Set `NODE_ENV=production`, enable `TRUST_PROXY=1` when one trusted platform proxy sits in front of Express, and use `/api/v1/health` as the readiness endpoint. The API process runs one BullMQ worker by default. Start with one API replica, since Socket.IO events are published in process. Configure the admin and Google Sheets variables listed below.
 
@@ -67,7 +71,7 @@ deployment path, Node binary path, and backend environment for cron. Example:
 */5 * * * * cd /srv/relay && /usr/bin/flock -n /srv/relay/sheets-sync.lock /usr/bin/node backend/dist/sync-sheets.js
 ```
 
-The command uses the backend MongoDB connection and does not require Redis.
+The command uses the backend MySQL connection and does not require Redis.
 The existing API also runs a persistent BullMQ worker by default for other CRM
 features. Use a VPS or another runtime supporting that worker for the full CRM.
 

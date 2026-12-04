@@ -1,4 +1,4 @@
-import mongoose from 'mongoose'
+import { transaction } from './database.js'
 import { clientAssignees } from './client-assignment.js'
 import { z } from 'zod'
 import {
@@ -67,7 +67,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     answers[env.META_OPT_IN_FIELD]?.[0] === env.META_OPT_IN_ACCEPTED_VALUE
   const consent = consentAllowed && !historical ? 'granted' : 'unknown'
   const receivedAt = fetched.created_time ? new Date(fetched.created_time) : undefined
-  const row = await mongoose.connection.transaction(async (session) => {
+  const row = await transaction(async (session) => {
     const filter = { workspaceId, source, externalId: leadId }
     const existing = await Lead.findOne(filter).session(session)
     if (existing) return existing
@@ -153,7 +153,7 @@ async function whatsappEvent(workspaceId: string, value: unknown) {
   const text = message.text?.body || message.image?.caption || message.document?.filename || ''
   const time = new Date(Number(message.timestamp) * 1000)
   if (!Number.isFinite(time.getTime()) || time.getTime() > Date.now() + 300_000) return
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     if (await Message.exists({ workspaceId, externalId: message.id }).session(session)) return
     const optedOut = /^(stop|unsubscribe|opt out)$/i.test(text.trim())
     if (optedOut)

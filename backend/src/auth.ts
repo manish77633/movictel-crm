@@ -1,8 +1,8 @@
+import { transaction } from './database.js'
 import { Router, type Request, type Response } from 'express'
 import { sessionCookieName, sessionSlotHeader, validSessionSlot } from './session-slot.js'
 import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
-import mongoose from 'mongoose'
 import {
   AccountToken,
   Invitation,
@@ -100,7 +100,7 @@ auth.post('/register', async (req, res) => {
     return failure(409, 'An account already uses this email.')
   }
   const hashed = passwordHash(input.password)
-  const userId = await mongoose.connection.transaction(async (session) => {
+  const userId = await transaction(async (session) => {
     const [user] = await User.create(
       [{ name: input.name, email: input.email, password: hashed, verified: !verify }],
       { session },
@@ -168,7 +168,7 @@ auth.post('/verify', async (req, res) => {
 auth.post('/reset-password', async (req, res) => {
   const input = z.object({ token: z.string().length(43), password }).parse(req.body)
   const hashed = passwordHash(input.password)
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     const account = await AccountToken.findOneAndDelete(
       { digest: digest(input.token), purpose: 'reset', expiresAt: { $gt: new Date() } },
       { session },
@@ -188,7 +188,7 @@ auth.post('/accept-invite', async (req, res) => {
   const existing = await User.findOne({ email: invitation.email })
   if (existing && (!existing.password || !validPassword(input.password, existing.password)))
     return failure(403, 'Use the password for your existing account.')
-  const userId = await mongoose.connection.transaction(async (session) => {
+  const userId = await transaction(async (session) => {
     const consumed = await Invitation.findOneAndDelete(
       { ...matched, _id: invitation._id },
       { session },
@@ -267,7 +267,7 @@ workspaces.post('/', authenticate, async (req, res) => {
   if (!(await isSheetAdmin(req.userId)))
     return failure(403, 'Only a CRM admin can create workspaces.')
   const name = line.parse(req.body.name)
-  const workspace = await mongoose.connection.transaction(async (session) => {
+  const workspace = await transaction(async (session) => {
     const [row] = await Workspace.create([{ name, timezone: 'UTC' }], { session })
     await Member.create([{ userId: req.userId, workspaceId: String(row._id), role: 'owner' }], {
       session,
@@ -323,7 +323,7 @@ workspaces.delete('/:id', authenticate, workspaced, async (req, res) => {
   if (req.role !== 'owner' || !(await isSheetAdmin(req.userId)))
     return failure(403, 'Only a CRM admin who owns this workspace can delete it.')
   const workspaceId = req.workspaceId
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     if (
       await SheetConnection.exists({ workspaceId, leaseUntil: { $gt: new Date() } }).session(
         session,

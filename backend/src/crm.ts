@@ -1,3 +1,4 @@
+import { transaction } from './database.js'
 import { Router, type Request } from 'express'
 import { z } from 'zod'
 import mongoose from 'mongoose'
@@ -134,7 +135,7 @@ crm.post('/leads', async (req, res) => {
   if (req.campaignSheetIds)
     return failure(403, 'This account can manage leads in its assigned campaigns.')
   const input = lead.parse(req.body)
-  const row = await mongoose.connection.transaction(async (session) => {
+  const row = await transaction(async (session) => {
     const [assignedTo] = await clientAssignees(req.workspaceId, undefined, 1, session)
     const [created] = await Lead.create(
       [
@@ -457,7 +458,7 @@ crm.post('/team/members', async (req, res) => {
     .parse(req.body)
   if (sheetAdminEmails().includes(input.email))
     return failure(409, 'Use a team member email address.')
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     const owner = await Member.findOne({
       _id: req.clientTeamOwnerId,
       workspaceId: req.workspaceId,
@@ -617,7 +618,7 @@ crm.post('/team/clients', async (req, res) => {
     campaignSheetIds,
     input.campaignTabs,
   )
-  await mongoose.connection.transaction(async (session) => {
+  await transaction(async (session) => {
     let user = await User.findOne({ email: input.email }).session(session)
     if (input.action === 'create') {
       if (user)
@@ -753,7 +754,7 @@ crm.patch('/team/clients/:id/account', async (req, res) => {
     .parse(req.body)
   if (input.email && sheetAdminEmails().includes(input.email))
     return failure(409, 'Use a client email address.')
-  const affected = await mongoose.connection.transaction(async (session) => {
+  const affected = await transaction(async (session) => {
     const { user, workspaceIds } = await editableClient(req, session)
     const emailChanged = Boolean(input.email && user.email !== input.email)
     if (
@@ -786,7 +787,7 @@ crm.patch('/team/clients/:id/account', async (req, res) => {
 crm.delete('/team/clients/:id/account', async (req, res) => {
   await requireClientAdmin(req)
   const memberId = id.parse(req.params.id)
-  const affected = await mongoose.connection.transaction(async (session) => {
+  const affected = await transaction(async (session) => {
     const member = await Member.findOne({
       _id: memberId,
       workspaceId: req.workspaceId,
