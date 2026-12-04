@@ -624,9 +624,16 @@ test(
         appended = true
         await SheetConnection.updateOne(
           { _id: list[0]._id },
-          {
-            lastAttemptAt: new Date(Date.now() - 5 * 60_000 - 1000),
-          },
+          { lastAttemptAt: new Date(Date.now() - 30_000) },
+        )
+        await syncDueSheets((message) => assert.fail(message))
+        const notYetDue = await (
+          await request('/leads?campaignSheetId=' + list[0]._id, client)
+        ).json()
+        assert.equal(notYetDue.total, 1)
+        await SheetConnection.updateOne(
+          { _id: list[0]._id },
+          { lastAttemptAt: new Date(Date.now() - 61_000) },
         )
         await syncDueSheets((message) => assert.fail(message))
         const refreshed = await (

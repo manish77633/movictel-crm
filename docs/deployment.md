@@ -56,10 +56,10 @@ removes the client everywhere and requires admin access to all of their workspac
 owners can delete a workspace from **Manage workspaces**, which stops its sheet syncs
 and removes member access while retaining the archived CRM records.
 
-The backend checks for sheets due to sync every 30 seconds while it is running.
-Each sheet becomes due five minutes after its last attempt. Manual refresh fetches
+The backend checks for sheets due to sync every 10 seconds while it is running.
+Each sheet becomes due one minute after its last attempt. Manual refresh fetches
 immediately when the sheet is available. If your web service sleeps or stops,
-use an independent job every five minutes for unattended imports. If you configure
+use an independent job every minute for unattended imports. If you configure
 that job, set `SHEETS_AUTO_SYNC=false` on the web service to avoid duplicate reads.
 The web service and scheduled command share the same database leases.
 
@@ -68,7 +68,7 @@ repository root to test the scheduled command. On a Hostinger VPS, set the
 deployment path, Node binary path, and backend environment for cron. Example:
 
 ```cron
-*/5 * * * * cd /srv/relay && /usr/bin/flock -n /srv/relay/sheets-sync.lock /usr/bin/node backend/dist/sync-sheets.js
+* * * * * cd /srv/relay && /usr/bin/flock -n /srv/relay/sheets-sync.lock /usr/bin/node backend/dist/sync-sheets.js
 ```
 
 The command uses the backend MySQL connection and does not require Redis.

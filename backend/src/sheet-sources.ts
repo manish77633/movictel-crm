@@ -22,7 +22,7 @@ import { id } from './validation.js'
 
 export const sheetSources = Router()
 export const sheetCampaigns = Router()
-export const sheetSyncInterval = 5 * 60_000
+export const sheetSyncInterval = 60_000
 const source = 'Google Sheets'
 type Connection = InstanceType<typeof SheetConnection>
 type SelectedTab = { sheetId: number; title: string; generation?: string }

@@ -76,7 +76,7 @@ function pollSheets() {
       sheetSync = undefined
     })
 }
-const sheetTimer = setInterval(pollSheets, 30_000)
+const sheetTimer = setInterval(pollSheets, 10_000)
 let digestRun: Promise<void> | undefined
 let newDigestReady = false
 function notifyDigestReady() {
