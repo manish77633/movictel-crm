@@ -21,4 +21,4 @@ gsap.registerPlugin(
   CustomEase,
 )
 
-export { gsap, useGSAP, ScrollTrigger, SplitText }
+export { gsap, useGSAP, ScrollTrigger, SplitText, Flip }

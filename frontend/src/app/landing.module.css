@@ -1479,13 +1479,16 @@
 .funnel b {
   color: var(--ink);
 }
+.events {
+  user-select: none;
+}
 .events[data-wheel-motion] {
   position: relative;
   left: 50%;
   translate: -50% 0;
   width: min(1480px, calc(100vw - 36px));
-  height: 355px;
-  overflow: hidden;
+  height: 390px;
+  overflow: clip;
   display: block;
   perspective: 1200px;
   mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
@@ -1497,7 +1500,7 @@
   right: 0;
   margin-inline: auto;
   width: clamp(238px, 29vw, 340px);
-  transform-origin: center center;
+  transform-origin: center top;
 }
 .events[data-wheel-motion][data-story-active] .event {
   will-change: transform, opacity;
@@ -1705,6 +1708,38 @@
   }
   .navInner {
     width: 92vw;
+  }
+}
+@media (max-width: 780px) {
+  .landing .header {
+    --pill-width: calc(100vw - 20px);
+  }
+  .navInner {
+    width: calc(100% - 40px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 44px;
+    gap: 6px;
+  }
+  .navInner > .brand {
+    justify-self: start;
+    min-width: 0;
+    gap: 5px;
+  }
+  .navInner .brand > span {
+    flex: 0 0 32px;
+    height: 32px;
+  }
+  .navInner .headerActions {
+    margin-left: 0;
+  }
+  .landing .navInner .headerActions a[class~='crm-landing-button'] {
+    min-height: 40px;
+    padding: 8px clamp(9px, 3vw, 15px);
+    font-size: 0.8rem;
+    white-space: nowrap;
+  }
+  .navInner .menu summary {
+    border-radius: 999px;
   }
 }
 @media (max-width: 640px) {

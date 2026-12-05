@@ -119,3 +119,5 @@ export const pipelineStages = [
 export function avatarPath(photo: number) {
   return `/avatars/demo-${String(photo).padStart(2, '0')}.jpg`
 }
+
+export const sampleFollowUpsDue = 4

@@ -1,5 +1,5 @@
 import { ArrowUpRight, CalendarClock, Clock3, UsersRound } from 'lucide-react'
-import { dailyLeads, pipelineStages, sourceTotals } from './landing-data'
+import { dailyLeads, pipelineStages, sampleFollowUpsDue, sourceTotals } from './landing-data'
 import s from './landing.module.css'
 
 const total = pipelineStages.reduce((sum, stage) => sum + stage.count, 0)
@@ -7,7 +7,7 @@ const converted = pipelineStages.find((stage) => stage.label === 'Converted')!.c
 const kpis = [
   { label: 'Total leads', value: total, icon: UsersRound },
   { label: 'Avg first response', value: 18, suffix: ' min', icon: Clock3 },
-  { label: 'Follow-ups due today', value: 4, icon: CalendarClock },
+  { label: 'Follow-ups due today', value: sampleFollowUpsDue, icon: CalendarClock },
   {
     label: 'Conversion',
     value: Number(((converted / total) * 100).toFixed(1)),

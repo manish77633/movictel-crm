@@ -3,7 +3,6 @@
 import { useRef, type ReactNode } from 'react'
 import { gsap } from '../components/landing/gsap'
 import { landingMotion } from '../components/landing/motion-config'
-import { landingScrollVelocity } from '../components/landing/smooth-scroll'
 import { useSectionStory } from '../components/landing/use-section-story'
 import s from './landing.module.css'
 
@@ -14,7 +13,7 @@ export function LeadWheel({ children }: { children: ReactNode }) {
 
   useSectionStory(
     ref,
-    (stage, entry) => {
+    (stage) => {
       const cards = Array.from(stage.querySelectorAll<HTMLElement>('article'))
       const stories = cards.map((card) => {
         const story = gsap.timeline({ paused: true })
@@ -58,11 +57,9 @@ export function LeadWheel({ children }: { children: ReactNode }) {
         return story
       })
       const radius = landingMotion.wheelRadius
-      const fan = { value: 1 }
       let spacing = 0
       let angle = 0
       let speed = 1
-      let boost = 0
       let momentum = 0
       let hover = false
       let pointer: { id: number; x: number; time: number } | undefined
@@ -77,7 +74,7 @@ export function LeadWheel({ children }: { children: ReactNode }) {
         const wrap = gsap.utils.wrap((-spacing * cards.length) / 2, (spacing * cards.length) / 2)
         let next = -1
         cards.forEach((card, index) => {
-          const a = wrap(index * spacing + angle + fan.value * (spacing * 2 + index * 0.027))
+          const a = wrap(index * spacing + angle)
           const x = radius * Math.sin(a)
           const y = radius * (1 - Math.cos(a))
           const deg = (a * 180) / Math.PI
@@ -105,15 +102,11 @@ export function LeadWheel({ children }: { children: ReactNode }) {
         const frame = Math.min(delta, 32) / 1000
         speed += ((hover || pointer ? 0 : 1) - speed) * Math.min(frame * 9, 1)
         if (!pointer) {
-          boost +=
-            ((hover ? 0 : Math.min(Math.abs(landingScrollVelocity), 60) * 0.0014) - boost) *
-            Math.min(frame * 4, 1)
           momentum *= Math.exp(-frame * 3)
-        }
-        if (!pointer)
           angle +=
-            (momentum - ((landingMotion.wheelDegreesPerSecond * Math.PI) / 180 + boost) * speed) *
+            (momentum - ((landingMotion.wheelDegreesPerSecond * Math.PI) / 180) * speed) *
             frame
+        }
         draw()
       }
       const enter = () => {
@@ -128,6 +121,7 @@ export function LeadWheel({ children }: { children: ReactNode }) {
           !window.matchMedia('(pointer: fine) and (min-width: 800px)').matches
         )
           return
+        event.preventDefault()
         pointer = { id: event.pointerId, x: event.clientX, time: event.timeStamp }
         momentum = 0
         stage.setPointerCapture(event.pointerId)
@@ -159,11 +153,6 @@ export function LeadWheel({ children }: { children: ReactNode }) {
       const observer = new ResizeObserver(resize)
       observer.observe(stage)
       resize()
-      entry.fromTo(
-        fan,
-        { value: 1 },
-        { value: 0, duration: 1.25, ease: 'expo.out', onUpdate: draw },
-      )
       gsap.ticker.add(tick)
       stage.addEventListener('pointerenter', enter)
       stage.addEventListener('pointerleave', leave)
@@ -207,7 +196,7 @@ export function LeadWheel({ children }: { children: ReactNode }) {
   )
 
   return (
-    <div ref={ref} className={s.events} tabIndex={0} role="region" aria-label="Sample lead events">
+    <div ref={ref} className={s.events} tabIndex={0} role="region" aria-label="Sample lead events" onDragStart={(event) => event.preventDefault()}>
       {children}
     </div>
   )

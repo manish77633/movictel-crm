@@ -6,8 +6,6 @@ import { gsap, ScrollTrigger, useGSAP } from './gsap'
 import { landingMotion } from './motion-config'
 import { useReducedMotion } from './use-reduced-motion'
 
-export let landingScrollVelocity = 0
-
 export function LandingSmoothScroll() {
   const reducedMotion = useReducedMotion()
   useGSAP(
@@ -50,8 +48,7 @@ export function LandingSmoothScroll() {
         })
       }
       document.addEventListener('click', onAnchor, true)
-      const unsubscribe = lenis.on('scroll', (scroll) => {
-        landingScrollVelocity = scroll.velocity
+      const unsubscribe = lenis.on('scroll', () => {
         ScrollTrigger.update()
       })
       const tick = (time: number) => lenis.raf(time * 1000)
@@ -63,7 +60,6 @@ export function LandingSmoothScroll() {
         gsap.ticker.remove(tick)
         gsap.ticker.lagSmoothing(500, 33)
         lenis.destroy()
-        landingScrollVelocity = 0
       }
     },
     { dependencies: [reducedMotion], revertOnUpdate: true },

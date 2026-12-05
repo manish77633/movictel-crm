@@ -5,7 +5,6 @@ import Image from 'next/image'
 import Link from 'next/link'
 import {
   ArrowDownRight,
-  Bell,
   CalendarDays,
   Check,
   ChevronRight,
@@ -343,99 +342,5 @@ export function Preview() {
         </div>
       </div>
     </>
-  )
-}
-
-export function Workflow() {
-  const [step, setStep] = useState(0)
-  const [interacted, setInteracted] = useState(false)
-  const tabs = useRef<Array<HTMLButtonElement | null>>([])
-  function selectStep(next: number) {
-    setInteracted(true)
-    setStep(next)
-  }
-  return (
-    <div className={s.workflow} data-story-panel>
-      <div
-        className={s.steps}
-        role="tablist"
-        aria-label="Lead workflow"
-        onKeyDown={(event) => {
-          const direction = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key]
-          if (direction === undefined && event.key !== 'Home' && event.key !== 'End') return
-          event.preventDefault()
-          const next =
-            event.key === 'Home'
-              ? 0
-              : event.key === 'End'
-                ? steps.length - 1
-                : (step + (direction ?? 0) + steps.length) % steps.length
-          selectStep(next)
-          tabs.current[next]?.focus()
-        }}
-      >
-        {steps.map((item, index) => (
-          <button
-            type="button"
-            key={item.title}
-            ref={(node) => {
-              tabs.current[index] = node
-            }}
-            role="tab"
-            id={'flow-tab-' + index}
-            aria-controls="flow-panel"
-            aria-selected={step === index}
-            tabIndex={step === index ? 0 : -1}
-            onClick={() => selectStep(index)}
-          >
-            <span>0{index + 1}</span>
-            <strong>{item.title}</strong>
-            <small>{item.copy}</small>
-          </button>
-        ))}
-      </div>
-      <div
-        className={s.flowStage}
-        id="flow-panel"
-        role="tabpanel"
-        aria-labelledby={'flow-tab-' + step}
-        tabIndex={0}
-      >
-        <div className={s.flowLead}>
-          <small>Sample lead</small>
-          <div>
-            <Image
-              className={s.avatar}
-              src={avatarPath(sources[0].photo)}
-              alt=""
-              width={29}
-              height={29}
-              unoptimized
-              loading="lazy"
-            />
-            <strong>
-              {sources[0].name}
-              <small>
-                {sources[0].company} · {sources[0].city}
-              </small>
-            </strong>
-          </div>
-          <p>{sources[0].message}</p>
-          <span>
-            <SourceMark index={0} /> Google Sheets
-          </span>
-        </div>
-        <div key={step} className={s.flowUpdate} data-interacted={interacted || undefined}>
-          {step === 0 ? <Inbox /> : step === 1 ? <Users /> : <Bell />}
-          <strong>{steps[step].status}</strong>
-          <p>
-            {['Source: Google Sheets', 'Priya Shah · Sales', 'Call tomorrow at 10:30 AM'][step]}
-          </p>
-          <span className={s.tag} data-tone={step === 2 ? 'amber' : 'green'}>
-            {['New', 'Assigned', 'Follow-up'][step]}
-          </span>
-        </div>
-      </div>
-    </div>
   )
 }

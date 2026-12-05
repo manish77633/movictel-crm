@@ -14,19 +14,19 @@ import {
   Check,
   ChevronDown,
   CirclePlus,
-  FileSpreadsheet,
-  GitBranch,
   Inbox,
   Layers3,
   MessageCircle,
   Play,
   UsersRound,
 } from 'lucide-react'
-import { MobileMenu, Preview, SourceMark, Workflow } from './landing-preview'
+import { MobileMenu, Preview, SourceMark } from './landing-preview'
 import { LandingStories } from '../components/landing/landing-stories'
 import { LandingSmoothScroll } from '../components/landing/smooth-scroll'
 import { LeadWheel } from './lead-wheel'
 import { BentoStory } from './bento-stories'
+import { LandingWorkflow } from './landing-workflow'
+import { LandingWorkspace } from './landing-workspace'
 import s from './landing.module.css'
 
 export const metadata: Metadata = {
@@ -428,58 +428,11 @@ export default function Home() {
             <h2>Follow one enquiry.</h2>
             <p>Step through capture, assignment and follow-up with a sample lead.</p>
           </div>
-          <Workflow />
+          <LandingWorkflow />
         </section>
 
         <section data-landing-story className={s.section} id="integrations">
-          <div className={s.system}>
-            <div>
-              <h2>One workspace from intake to action.</h2>
-              <p>
-                Connect lead sources, keep conversations close, and choose who can access each
-                client workspace.
-              </p>
-            </div>
-            <div
-              className={s.diagram}
-              data-story-panel
-
-              aria-label="Sources flow into the lead workspace, then into an owner’s follow-up queue"
-              role="img"
-            >
-              <span>
-                <FileSpreadsheet /> Lead sources
-              </span>
-              <ArrowDown data-story-line />
-              <span>
-                <Layers3 /> Lead workspace
-              </span>
-              <ArrowDown data-story-line />
-              <span>
-                <CalendarDays /> Next action due
-              </span>
-            </div>
-          </div>
-          <div className={s.capabilities}>
-            {(
-              [
-                [FileSpreadsheet, 'Lead sources', 'Sheets, Meta and manual entry'],
-                [UsersRound, 'Ownership', 'An owner for each lead'],
-                [Inbox, 'Activity', 'Notes and inbox conversations'],
-                [GitBranch, 'Pipeline', 'Stages and lead analytics'],
-              ] as const
-            ).map(([Glyph, title, copy]) => {
-              return (
-                <article data-story-panel key={title}>
-                  <span>
-                    <Glyph size={24} />
-                  </span>
-                  <h3>{title}</h3>
-                  <p>{copy}</p>
-                </article>
-              )
-            })}
-          </div>
+          <LandingWorkspace />
         </section>
 
         <section data-landing-story className={s.section} aria-label="CRM use cases">
