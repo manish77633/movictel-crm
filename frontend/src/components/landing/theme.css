@@ -1,0 +1,237 @@
+/* Scoped values are the source of truth. Tailwind v4 exposes them via @theme. */
+.crm-landing-theme {
+  --landing-bg: #ffffff;
+  --landing-surface: #f4f4f4;
+  --landing-ink: #0a0a0a;
+  --landing-muted: #6b6b6b;
+  --landing-border: rgb(0 0 0 / 6%);
+  --landing-blue: #3454f5;
+  --landing-success: #2cb648;
+  --landing-danger: #e63f5e;
+  --landing-dark-card: linear-gradient(180deg, #0c153e, var(--landing-blue));
+  --landing-dark-button: linear-gradient(180deg, #3a3d48 0%, #232427 50%, #1b1b1b 100%);
+  --landing-radius-card: 40px;
+  --landing-radius-inner: 24px;
+  --landing-radius-chip: 12px;
+  --landing-radius-pill: 999px;
+  --landing-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 80%), 0 1px 2px rgb(0 0 0 / 4%),
+    0 12px 32px -12px rgb(0 0 0 / 12%);
+  --landing-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='128' height='128'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.86' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23000' opacity='.028' filter='url(%23n)' d='M0 0h128v128H0z'/%3E%3C/svg%3E");
+  --landing-blue-glow: 0 4px 14px rgb(31 87 246 / 34%);
+  --landing-hero-size: clamp(44px, 6vw, 80px);
+  --landing-heading-size: clamp(36px, 4.5vw, 56px);
+  --landing-body-size: clamp(16px, 1.4vw, 18px);
+  color: var(--landing-ink);
+  background: var(--landing-bg);
+  font-family: var(--font-inter), Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: 'cv11', 'ss03';
+  font-variant-numeric: tabular-nums;
+}
+
+@theme inline {
+  --color-landing-bg: var(--landing-bg);
+  --color-landing-surface: var(--landing-surface);
+  --color-landing-ink: var(--landing-ink);
+  --color-landing-muted: var(--landing-muted);
+  --color-landing-border: var(--landing-border);
+  --color-landing-blue: var(--landing-blue);
+  --color-landing-success: var(--landing-success);
+  --color-landing-danger: var(--landing-danger);
+  --background-image-landing-dark-card: var(--landing-dark-card);
+  --background-image-landing-dark-button: var(--landing-dark-button);
+  --radius-landing-card: var(--landing-radius-card);
+  --radius-landing-inner: var(--landing-radius-inner);
+  --radius-landing-chip: var(--landing-radius-chip);
+  --radius-landing-pill: var(--landing-radius-pill);
+  --shadow-landing-soft: var(--landing-shadow);
+  --shadow-landing-blue: var(--landing-blue-glow);
+  --font-landing-mono: var(--font-geist-mono), ui-monospace, monospace;
+  --text-landing-hero: var(--landing-hero-size);
+  --text-landing-hero--line-height: 1;
+  --text-landing-hero--letter-spacing: -0.04em;
+  --text-landing-hero--font-weight: 700;
+  --text-landing-heading: var(--landing-heading-size);
+  --text-landing-heading--line-height: 1;
+  --text-landing-heading--letter-spacing: -0.04em;
+  --text-landing-heading--font-weight: 700;
+  --text-landing-body: var(--landing-body-size);
+  --text-landing-body--line-height: 1.6;
+}
+
+.crm-landing-theme :focus-visible {
+  outline: 2px solid var(--landing-blue);
+  outline-offset: 3px;
+}
+
+/* The CRM has unlayered element defaults. Override them inside the landing theme. */
+.crm-landing-theme :is(h1, h2, h3) {
+  font-family: inherit;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.crm-landing-theme h1 {
+  font-size: var(--landing-hero-size);
+}
+
+.crm-landing-theme h2 {
+  font-size: var(--landing-heading-size);
+}
+
+.crm-landing-theme p {
+  color: var(--landing-muted);
+  font-size: var(--landing-body-size);
+  line-height: 1.6;
+  font-weight: 400;
+  text-wrap: pretty;
+}
+
+.crm-card {
+  border: 1px solid var(--landing-border);
+  box-shadow: var(--landing-shadow);
+}
+
+.crm-textured {
+  background:
+    var(--landing-noise) repeat,
+    var(--landing-surface);
+}
+
+.crm-landing-theme .crm-landing-button {
+  --mx: 50%;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px solid var(--landing-border);
+  border-radius: var(--landing-radius-pill);
+  padding: 12px 24px;
+  font:
+    500 15px/1.2 var(--font-inter),
+    Inter,
+    sans-serif;
+  text-align: center;
+  overflow: hidden;
+  transition:
+    transform 0.18s ease,
+    translate 0.24s ease-out;
+  translate: var(--magnet-x, 0px) var(--magnet-y, 0px);
+}
+
+.crm-landing-theme .crm-landing-button[data-variant='primary-dark'] {
+  color: white;
+  border-color: #0b0b0b;
+  background: var(--landing-dark-button);
+  box-shadow: 0 10px 24px -8px rgb(0 0 0 / 35%);
+  text-shadow: 0 1px 0 rgb(0 0 0 / 40%);
+}
+
+.crm-landing-button[data-variant='primary-dark']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgb(255 255 255 / 14%);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.crm-landing-theme .crm-landing-button[data-variant='secondary-grey'] {
+  color: var(--landing-ink);
+  background: var(--landing-surface);
+}
+
+.crm-landing-theme .crm-landing-button[data-variant='primary-blue'] {
+  color: white;
+  background: var(--landing-blue);
+  box-shadow: var(--landing-blue-glow);
+}
+
+.crm-button-content {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.crm-button-content svg {
+  flex-shrink: 0;
+}
+.crm-button-arrow {
+  display: inline-flex;
+  transition: transform 0.18s ease;
+}
+.crm-button-arrow:empty {
+  display: none;
+}
+.crm-button-glow {
+  position: absolute;
+  inset: 1px;
+  background: radial-gradient(60% 90% at 50% -10%, rgb(52 84 245 / 95%), transparent 70%);
+  opacity: 0.72;
+  transform: translateX(calc(var(--mx) - 50%));
+  transition:
+    opacity 0.18s ease,
+    transform 0.25s ease-out;
+  pointer-events: none;
+}
+.crm-landing-button[data-variant='primary-dark']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 14%), transparent 70%);
+  transform: translateX(-115%);
+  pointer-events: none;
+  z-index: 1;
+}
+.crm-landing-button:disabled {
+  cursor: default;
+}
+.crm-landing-theme .crm-landing-button:focus-visible {
+  outline-offset: 2px;
+}
+.crm-landing-theme .crm-landing-button[data-variant='primary-dark']:active {
+  box-shadow: 0 4px 11px -5px rgb(0 0 0 / 35%);
+}
+@media (hover: hover) {
+  .crm-landing-button:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+  .crm-landing-button:hover .crm-button-glow {
+    opacity: 1;
+  }
+  .crm-landing-button:hover .crm-button-arrow {
+    transform: translateX(3px);
+  }
+  .crm-landing-button[data-variant='primary-dark']:hover::before {
+    animation: crm-button-sheen 0.52s ease-out both;
+  }
+  .crm-landing-theme .crm-landing-button[data-variant='secondary-grey']:hover {
+    background: #ebebeb;
+  }
+}
+.crm-landing-theme .crm-landing-button:not(:disabled):active {
+  transform: scale(0.98);
+}
+@keyframes crm-button-sheen {
+  to {
+    transform: translateX(115%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crm-landing-theme .crm-landing-button,
+  .crm-landing-button .crm-button-arrow,
+  .crm-landing-button .crm-button-glow {
+    transform: none !important;
+    translate: none !important;
+    transition: none;
+  }
+  .crm-landing-button[data-variant='primary-dark']:hover::before {
+    animation: none;
+  }
+}
