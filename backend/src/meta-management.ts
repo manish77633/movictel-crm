@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { canAccessCampaignTab } from './campaign-access.js'
 import { transaction } from './database.js'
 import { metaAccess, metaSettings, requireMeta, startMetaOAuth } from './facebook-oauth.js'
-import { graph, GraphError } from './graph.js'
+import { graph } from './graph.js'
 import {
   FacebookPage,
   Integration,
@@ -224,8 +224,8 @@ export async function disconnectMeta(workspaceId: string, connectionId: string) 
     for (const page of pages.filter((item) => item.webhookSubscribed)) {
       try {
         await subscribeMetaPage(page, false)
-      } catch (error) {
-        if (!(error instanceof GraphError && error.kind === 'token_expired')) cleanupPending = true
+      } catch {
+        cleanupPending = true
       }
     }
     // Revoking app permissions can invalidate other connections made by the same Facebook user.
@@ -245,8 +245,8 @@ export async function disconnectMeta(workspaceId: string, connectionId: string) 
           'DELETE',
         )
         if (!z.object({ success: z.literal(true) }).safeParse(result).success) cleanupPending = true
-      } catch (error) {
-        if (!(error instanceof GraphError && error.kind === 'token_expired')) cleanupPending = true
+      } catch {
+        cleanupPending = true
       }
     }
     await transaction(async (session) => {
