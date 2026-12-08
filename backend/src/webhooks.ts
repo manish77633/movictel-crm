@@ -3,7 +3,7 @@ import { rateLimit } from 'express-rate-limit'
 import { Router } from 'express'
 import { z } from 'zod'
 import { production, required } from './config.js'
-import { equal, validSignature } from './security.js'
+import { digest, equal, validSignature } from './security.js'
 import {
   FacebookForm,
   Integration,
@@ -41,17 +41,14 @@ export async function registerEvent(
 }
 webhooks.get('/:provider', (req, res) => {
   const provider = z.enum(['facebook', 'whatsapp']).parse(req.params.provider)
-  if (
-    req.query['hub.mode'] !== 'subscribe' ||
-    typeof req.query['hub.verify_token'] !== 'string' ||
-    !equal(
-      req.query['hub.verify_token'],
-      provider === 'facebook' && metaConfig.configured
-        ? metaConfig.settings.META_WEBHOOK_VERIFY_TOKEN
-        : required('META_WEBHOOK_TOKEN'),
-    )
-  )
+  const supplied = req.query['hub.verify_token']
+  if (req.query['hub.mode'] !== 'subscribe' || typeof supplied !== 'string')
     return failure(403, 'Verification failed.')
+  const token =
+    provider === 'facebook' && metaConfig.configured
+      ? metaConfig.settings.META_WEBHOOK_VERIFY_TOKEN
+      : required('META_WEBHOOK_TOKEN')
+  if (!equal(digest(supplied), digest(token))) return failure(403, 'Verification failed.')
   res.type('text/plain').send(
     z
       .string()

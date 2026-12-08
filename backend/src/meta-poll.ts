@@ -34,7 +34,7 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
     const { workspaceId } = form
     const metaFormId = String(form._id)
     const scope = { workspaceId, _id: metaFormId }
-    const pollLeaseUntil = new Date(now.getTime() + 10 * 60_000)
+    const pollLeaseUntil = new Date(Date.now() + 10 * 60_000)
     const claimed = await MetaLeadForm.findOneAndUpdate(
       { ...scope, ...due },
       { pollLeaseUntil },
@@ -101,8 +101,7 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
           historical: true,
         }
         try {
-          if ((await importMetaLead(workspaceId, value)) !== 'processed')
-            throw new Error('Meta form became ineligible.')
+          await importMetaLead(workspaceId, value)
         } catch (error) {
           const eventKey = workspaceId + ':poll:' + metaFormId + ':' + lead.id
           await registerEvent(workspaceId, 'facebook', eventKey, value)
