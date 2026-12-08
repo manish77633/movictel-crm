@@ -60,7 +60,14 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
         !(await MetaConnection.exists({
           workspaceId,
           _id: page.connectionId,
-          health: { $ne: 'invalid' },
+          $or: [
+            { health: { $ne: 'invalid' } },
+            {
+              conversionTokenInvalidAt: { $type: 'date' },
+              pageTokenInvalidAt: null,
+              status: { $ne: 'revoked' },
+            },
+          ],
         }))
       )
         continue

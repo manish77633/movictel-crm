@@ -222,6 +222,7 @@ export async function queueConversion(
 export function dueConversions(now = new Date()) {
   return {
     type: conversionType,
+    ...(!metaConfig.configured && { _id: { $exists: false } }),
     status: 'pending',
     $and: [
       { $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] },
