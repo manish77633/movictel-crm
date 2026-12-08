@@ -10,10 +10,14 @@ import { startWorker } from './worker.js'
 import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { syncDueSheets } from './sheet-sources.js'
+import { metaConfig } from './meta-config.js'
 
 required('ACCESS_SECRET')
 await connectDatabase(models)
 await bootstrapAdmin()
+if (!metaConfig.configured) {
+  log.info({ fields: metaConfig.fields }, 'Meta Lead Ads disabled: configuration missing or invalid.')
+}
 const server = createServer(app)
 const io = new Server(server, {
   allowRequest: (req, done) => done(null, allowsFrontendOrigin(req.headers.origin)),

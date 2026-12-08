@@ -16,6 +16,7 @@ import { Member, User, Workspace } from './models.js'
 import { id } from './validation.js'
 import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
+import { metaConfig } from './meta-config.js'
 
 export const log = pino({ level: env.LOG_LEVEL || 'info' })
 export const app = express()
@@ -106,6 +107,14 @@ app.use('/api/v1/client-preview/:memberId', authenticate, workspaced, clientPrev
 app.use('/api/v1/integrations/google-sheets', authenticate, workspaced, sheetSources)
 app.use('/api/v1/campaign-sheets', authenticate, workspaced, sheetCampaigns)
 app.use('/api/v1/support', authenticate, workspaced, support)
+app.get('/api/v1/integrations/meta/status', authenticate, workspaced, (req, res) => {
+  manager(req)
+  if (!metaConfig.configured) {
+    res.status(503).json({ configured: false, error: 'Meta Lead Ads is not configured.' })
+    return
+  }
+  res.json({ configured: true })
+})
 if (!production) {
   app.use('/api/v1/meta', metaCallback)
   app.use('/api/v1/integrations', authenticate, workspaced, integrations)
