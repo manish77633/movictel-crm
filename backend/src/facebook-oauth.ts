@@ -12,6 +12,7 @@ import {
   Integration,
   Member,
   MetaAdAccount,
+  MetaAudit,
   MetaConnection,
   MetaLeadForm,
   MetaOAuthState,
@@ -227,6 +228,7 @@ async function completeOAuth(state: State, code: string) {
       {
         $set: {
           encryptedUserToken: tokenCipher.encrypt(userToken),
+          authorizedAt: new Date(),
           tokenExpiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null,
           scopes,
           status: 'active',
@@ -239,6 +241,17 @@ async function completeOAuth(state: State, code: string) {
       { new: true, upsert: true, session },
     )
     const connectionId = String(connection!._id)
+    await MetaAudit.create(
+      [
+        {
+          ...scope,
+          connectionId,
+          actorId: state.userId,
+          action: previous ? 'connection.reconnect' : 'connection.connect',
+        },
+      ],
+      { session },
+    )
     const pageScope = { ...scope, connectionId }
     const stale = { ...pageScope, pageId: { $nin: pages.map((page) => page.id) } }
     if (await MetaPage.exists({ ...stale, webhookSubscribed: true }).session(session))

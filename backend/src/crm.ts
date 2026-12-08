@@ -50,7 +50,9 @@ function filteredLeads(req: Request, query: z.infer<typeof leadsFilter>) {
   const filter = {
     ...leadFilter(req),
     ...(status && { status }),
-    ...(source && { source }),
+    ...(source && {
+      source: source === 'meta-lead-ads' ? { $in: ['Facebook', 'Instagram'] } : source,
+    }),
     ...(campaign && { campaign }),
     ...(campaignSheetId && { campaignSheetId }),
   }

@@ -1,7 +1,9 @@
 import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { transaction } from './database.js'
-import { metaSettings, requireMeta } from './facebook-oauth.js'
+import { metaAccess, metaSettings, requireMeta } from './facebook-oauth.js'
+import { graph } from './graph.js'
+import { visibleMetaConnection } from './meta-management.js'
 import {
   conversionEventName,
   conversionStage,
@@ -12,6 +14,7 @@ import {
   Lead,
   LeadEvent,
   Member,
+  MetaAudit,
   MetaConnection,
   MetaDataset,
   MetaStageEventMapping,
@@ -22,7 +25,12 @@ import { id, providerId } from './validation.js'
 
 export const conversionManagement = Router()
 conversionManagement.use(
-  ['/stage-mappings', '/conversion-events', '/connections/:connectionId/datasets'],
+  [
+    '/stage-mappings',
+    '/conversion-events',
+    '/connections/:connectionId/datasets',
+    '/connections/:connectionId/conversion-health',
+  ],
   requireMeta,
   authenticate,
   workspaced,
@@ -47,6 +55,10 @@ conversionManagement.patch('/stage-mappings/:stage', async (req, res) => {
     if (current)
       await MetaStageEventMapping.updateOne({ ...scope, _id: current._id }, change, { session })
     else await MetaStageEventMapping.create([{ ...scope, ...change }], { session })
+    await MetaAudit.create(
+      [{ workspaceId, actorId: req.userId, action: 'stage.update', target: stage }],
+      { session },
+    )
   })
   res.json({ stage, ...change })
 })
@@ -60,12 +72,30 @@ async function datasetScope(req: Request) {
   return scope
 }
 conversionManagement.get(datasetPath, async (req, res) => {
+  const rows = await MetaDataset.find(await datasetScope(req))
+    .select('datasetId campaignIds connectionDefault +encryptedAccessToken')
+    .sort('datasetId')
+    .lean()
   res.json(
-    await MetaDataset.find(await datasetScope(req))
-      .select('datasetId campaignIds connectionDefault')
-      .sort('datasetId')
-      .lean(),
+    rows.map(({ _id, datasetId, campaignIds, connectionDefault, encryptedAccessToken }) => ({
+      _id,
+      datasetId,
+      campaignIds,
+      connectionDefault,
+      hasToken: Boolean(encryptedAccessToken),
+    })),
   )
+})
+conversionManagement.delete(datasetPath + '/:datasetId/token', async (req, res) => {
+  const scope = await datasetScope(req)
+  const datasetId = providerId.parse(req.params.datasetId)
+  const result = await MetaDataset.updateOne(
+    { ...scope, datasetId },
+    { $unset: { encryptedAccessToken: 1, tokenInvalidAt: 1 } },
+  )
+  if (!result.matchedCount) return failure(404, 'Dataset not found.')
+  publish(scope.workspaceId)
+  res.sendStatus(204)
 })
 conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
   const scope = await datasetScope(req)
@@ -84,6 +114,13 @@ conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
     })
     .strict()
     .parse(req.body)
+  if (change.accessToken) {
+    const dataset = z
+      .object({ id: providerId })
+      .safeParse(await graph(datasetId, change.accessToken, { fields: 'id' }))
+    if (!dataset.success || dataset.data.id !== datasetId)
+      return failure(400, 'The access token could not be verified for this dataset.')
+  }
   const campaignIds = [...new Set(change.campaignIds)]
   const { workspaceId, connectionId } = scope
   await transaction(async (session) => {
@@ -128,6 +165,18 @@ conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
       },
       { new: true, upsert: true, session },
     )
+    await MetaAudit.create(
+      [
+        {
+          workspaceId,
+          connectionId,
+          actorId: req.userId,
+          action: 'dataset.update',
+          target: datasetId,
+        },
+      ],
+      { session },
+    )
     if (change.accessToken && connection.conversionTokenInvalidAt) {
       if (
         !(await MetaDataset.exists({ ...scope, tokenInvalidAt: { $type: 'date' } }).session(
@@ -169,19 +218,53 @@ conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
   res.json({ datasetId, campaignIds, connectionDefault: change.connectionDefault })
 })
 
+conversionManagement.get('/connections/:connectionId/conversion-health', async (req, res) => {
+  const connection = await visibleMetaConnection(req)
+  const scope = {
+    workspaceId: req.workspaceId,
+    connectionId: String(connection._id),
+    type: conversionType,
+  }
+  const pending = { ...scope, status: 'pending' }
+  const [queued, sent, failed, skipped, parked, recent] = await Promise.all([
+    LeadEvent.countDocuments({ ...pending, errorClass: { $ne: 'token_expired' } }),
+    LeadEvent.countDocuments({ ...scope, status: 'sent' }),
+    LeadEvent.countDocuments({ ...scope, status: 'failed' }),
+    LeadEvent.countDocuments({ ...scope, status: 'skipped' }),
+    LeadEvent.countDocuments({ ...pending, errorClass: 'token_expired' }),
+    LeadEvent.find({
+      ...scope,
+      $or: [{ status: 'failed' }, { status: 'pending', errorClass: 'token_expired' }],
+    })
+      .select('updatedAt errorClass stage status')
+      .sort('-updatedAt -_id')
+      .limit(30)
+      .lean(),
+  ])
+  res.json({ counts: { pending: queued, sent, failed, skipped, parked }, recent })
+})
+
 conversionManagement.get('/conversion-events/counts', async (req, res) => {
   manager(req)
   const scope = { workspaceId: req.workspaceId, type: conversionType }
-  const [pending, sent, failed, skipped] = await Promise.all(
-    ['pending', 'sent', 'failed', 'skipped'].map((status) =>
-      LeadEvent.countDocuments({ ...scope, status }),
-    ),
-  )
-  res.json({ pending, sent, failed, skipped })
+  const pendingScope = { ...scope, status: 'pending' }
+  const [pending, sent, failed, skipped, parked] = await Promise.all([
+    LeadEvent.countDocuments({
+      ...pendingScope,
+      $or: [{ errorClass: null }, { errorClass: { $ne: 'token_expired' } }],
+    }),
+    LeadEvent.countDocuments({ ...scope, status: 'sent' }),
+    LeadEvent.countDocuments({ ...scope, status: 'failed' }),
+    LeadEvent.countDocuments({ ...scope, status: 'skipped' }),
+    LeadEvent.countDocuments({ ...pendingScope, errorClass: 'token_expired' }),
+  ])
+  res.json({ pending, sent, failed, skipped, parked })
 })
 
 conversionManagement.post('/conversion-events/:eventId/retry', async (req, res) => {
-  manager(req)
+  const clientId =
+    req.role === 'client' ? (await metaAccess(req.workspaceId, req.userId)).clientId : undefined
+  if (clientId === undefined) manager(req)
   const { workspaceId } = req
   const _id = id.parse(req.params.eventId)
   await transaction(async (session) => {
@@ -189,6 +272,7 @@ conversionManagement.post('/conversion-events/:eventId/retry', async (req, res) 
       workspaceId,
       _id,
       type: conversionType,
+      ...(clientId && { clientId }),
       leaseUntil: null,
       $or: [{ status: 'failed' }, { status: 'pending', errorClass: 'token_expired' }],
     }).session(session)

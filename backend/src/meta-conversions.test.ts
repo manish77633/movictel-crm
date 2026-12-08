@@ -167,6 +167,12 @@ test(
               { name: 'consent_response', values: ['yes'] },
             ],
           })
+        if (init?.method === 'GET' && /^\/v23\.0\/\d+$/.test(url.pathname)) {
+          assert.equal(url.searchParams.get('fields'), 'id')
+          assert.ok(new Headers(init?.headers).get('Authorization')?.startsWith('Bearer '))
+          if (url.pathname.endsWith('/996')) return Response.json({ id: '995' })
+          return Response.json({ id: url.pathname.split('/').at(-1) })
+        }
         assert.match(url.pathname, /^\/v23\.0\/\d+\/events$/)
         assert.equal(init?.method, 'POST')
         assert.equal(url.search, '')
@@ -251,10 +257,23 @@ test(
             200,
           )
           assert.equal((await putDataset(datasetToken, otherOwner)).status, 404)
+          assert.equal((await putDataset(datasetToken, owner, [], '996', false)).status, 400)
+          assert.equal(await MetaDataset.countDocuments({ workspaceId, datasetId: '996' }), 0)
           assert.equal(
             (await putDataset(datasetToken, owner, [String(foreignCampaign._id)])).status,
             404,
           )
+          assert.equal((await putDataset(datasetToken, owner, [], '997', false)).status, 200)
+          assert.equal((await request(datasetPath + '/997/token', clientA, 'DELETE')).status, 403)
+          assert.equal(
+            (await request(datasetPath + '/997/token', otherOwner, 'DELETE')).status,
+            404,
+          )
+          assert.equal((await request(datasetPath + '/997/token', owner, 'DELETE')).status, 204)
+          const cleared = await MetaDataset.findOne({ workspaceId, datasetId: '997' }).select(
+            '+encryptedAccessToken',
+          )
+          assert.equal(cleared?.encryptedAccessToken, undefined)
           assert.equal((await putDataset(datasetToken, owner, [], '999', true)).status, 200)
           const response = await putDataset(datasetToken)
           assert.equal(response.status, 200)
@@ -420,8 +439,9 @@ test(
           }
           const retry = '/meta/conversion-events/' + event._id + '/retry'
           assert.equal((await request(retry, otherOwner, 'POST')).status, 404)
-          assert.equal((await request(retry, clientA, 'POST')).status, 403)
-          assert.equal((await request(retry, owner, 'POST')).status, 202)
+          assert.equal((await request(retry, clientB, 'POST')).status, 404)
+          assert.equal((await request(retry, assigned, 'POST')).status, 403)
+          assert.equal((await request(retry, clientA, 'POST')).status, 202)
           mode = 'expired'
           await run(event)
           assert.equal((await rows(retryLead._id))[0].status, 'pending')
@@ -491,11 +511,16 @@ test(
           )
           assert.equal((await request(path, clientB)).status, 404)
           assert.equal((await request(path, otherOwner)).status, 404)
+          const healthPath = '/meta/connections/' + connectionId + '/conversion-health'
+          assert.equal((await request(healthPath, clientB)).status, 404)
+          assert.equal((await request(healthPath, assigned)).status, 403)
+          assert.equal((await request(healthPath, clientA)).status, 200)
+          assert.equal((await request(healthPath, owner)).status, 404)
           assert.equal((await request('/meta/conversion-events/counts', clientA)).status, 403)
           const foreignCounts = await (
             await request('/meta/conversion-events/counts', otherOwner)
           ).json()
-          assert.deepEqual(foreignCounts, { pending: 0, sent: 0, failed: 0, skipped: 0 })
+          assert.deepEqual(foreignCounts, { pending: 0, sent: 0, failed: 0, skipped: 0, parked: 0 })
           const counts = await (await request('/meta/conversion-events/counts')).json()
           assert.equal(counts.sent, 6)
           assert.ok(counts.skipped >= 6)

@@ -383,6 +383,7 @@ export const MetaConnection = collection('MetaConnection', {
   clientId: String,
   fbUserId: { type: String, required: true },
   encryptedUserToken: { type: String, required: true, select: false },
+  authorizedAt: Date,
   tokenExpiresAt: Date,
   status: { type: String, enum: ['active', 'expired', 'revoked', 'error'], default: 'active' },
   scopes: [String],
@@ -393,6 +394,18 @@ export const MetaConnection = collection('MetaConnection', {
   conversionTokenInvalidAt: Date,
   createdBy: { type: String, required: true },
 })
+export const MetaDeletionReceipt = collection(
+  'MetaDeletionReceipt',
+  { digest: { type: String, unique: true }, expiresAt: Date },
+  [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
+  false,
+)
+export const MetaAudit = collection('MetaAudit', {
+  actorId: String,
+  connectionId: String,
+  action: { type: String, required: true },
+  target: String,
+})
 export const MetaPage = collection(
   'MetaPage',
   {
@@ -401,6 +414,7 @@ export const MetaPage = collection(
     name: String,
     encryptedPageToken: { type: String, required: true, select: false },
     webhookSubscribed: { type: Boolean, default: false },
+    lastWebhookAt: Date,
   },
   [
     [{ workspaceId: 1, connectionId: 1, pageId: 1 }, { unique: true }],
@@ -502,6 +516,8 @@ export const models = [
   LeadDigest,
   Invitation,
   MetaOAuthState,
+  MetaDeletionReceipt,
+  MetaAudit,
   MetaConnection,
   MetaPage,
   MetaLeadForm,

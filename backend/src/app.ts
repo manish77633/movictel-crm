@@ -17,6 +17,7 @@ import { id } from './validation.js'
 import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
 import { metaConfig } from './meta-config.js'
+import { metaCompliance } from './meta-compliance.js'
 import { legacyFacebookCallback, metaCallback, requireMeta } from './facebook-oauth.js'
 import { conversionManagement } from './meta-conversion-routes.js'
 import { metaManagement } from './meta-management.js'
@@ -37,8 +38,20 @@ app.use(
 )
 app.get('/api/v1/health', async (_req, res) => {
   const ready = await databaseHealthy()
-  res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unavailable' })
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'unavailable',
+    meta: { configured: metaConfig.configured },
+  })
 })
+app.post(
+  '/api/v1/webhooks/facebook',
+  rateLimit({
+    windowMs: 60_000,
+    limit: 3000,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  }),
+)
 const rawWebhook = express.raw({ type: 'application/json', limit: '512kb', inflate: false })
 app.use('/api/v1/webhooks', (req, res, next) => {
   if (/^\/facebook\/?$/i.test(req.path)) {
@@ -50,6 +63,7 @@ app.use('/api/v1/webhooks', (req, res, next) => {
   if (!production) return rawWebhook(req, res, () => webhooks(req, res, next))
   next()
 })
+app.use('/api/v1/meta', metaCompliance)
 app.use(express.json({ limit: '64kb' }), cookieParser())
 app.use((req, res, next) => {
   const origin = req.header('origin')

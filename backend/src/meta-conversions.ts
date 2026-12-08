@@ -355,7 +355,15 @@ export async function processConversion(eventId: string, now = new Date()) {
     } catch (error) {
       const kind = error instanceof GraphError ? error.kind : 'invalid_provider_response'
       const trace = error instanceof GraphError ? error.fbtraceId : undefined
-      log.warn({ workspaceId, eventId, errorClass: kind }, 'Meta CRM event delivery failed')
+      log.warn(
+        {
+          workspaceId,
+          eventId,
+          errorClass: kind,
+          ...(attempts >= 5 && { alert: 'meta_conversion_retries_exhausted' }),
+        },
+        'Meta CRM event delivery failed',
+      )
       if (kind === 'token_expired') {
         await transaction(async (session) => {
           if (

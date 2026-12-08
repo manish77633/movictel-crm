@@ -1,3 +1,4 @@
+import { rateLimit } from 'express-rate-limit'
 import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { canAccessCampaignTab } from './campaign-access.js'
@@ -8,6 +9,7 @@ import {
   FacebookPage,
   Integration,
   MetaAdAccount,
+  MetaAudit,
   MetaConnection,
   MetaDataset,
   MetaLeadForm,
@@ -28,7 +30,11 @@ metaManagement.use(
   authenticate,
   workspaced,
 )
-metaManagement.get('/oauth/start', (req, res) => startMetaOAuth(req, res))
+metaManagement.get(
+  '/oauth/start',
+  rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
+  (req, res) => startMetaOAuth(req, res),
+)
 metaManagement.get('/oauth/result', async (req, res) => {
   const access = await metaAccess(
     req.workspaceId,
@@ -61,7 +67,7 @@ metaManagement.get('/connections', async (req, res) => {
   res.json(rows)
 })
 
-async function connection(req: Request) {
+export async function visibleMetaConnection(req: Request) {
   const connectionId = id.parse(req.params.connectionId)
   const access = await metaAccess(req.workspaceId, req.userId)
   const row = await MetaConnection.findOne({
@@ -97,16 +103,16 @@ export async function withMetaLease<T>(
 
 const root = '/connections/:connectionId'
 metaManagement.get(root + '/pages', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   res.json(
     await MetaPage.find({ workspaceId: row.workspaceId, connectionId: String(row._id) })
-      .select('pageId name webhookSubscribed')
+      .select('pageId name webhookSubscribed lastWebhookAt')
       .sort('name')
       .lean(),
   )
 })
 metaManagement.get(root + '/forms', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   const pages = await MetaPage.distinct('_id', {
     workspaceId: row.workspaceId,
     connectionId: String(row._id),
@@ -119,7 +125,7 @@ metaManagement.get(root + '/forms', async (req, res) => {
   )
 })
 metaManagement.get(root + '/ad-accounts', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   res.json(
     await MetaAdAccount.find({ workspaceId: row.workspaceId, connectionId: String(row._id) })
       .select('adAccountId name')
@@ -129,7 +135,7 @@ metaManagement.get(root + '/ad-accounts', async (req, res) => {
 })
 
 metaManagement.post(root + '/sync', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   const connectionId = String(row._id)
   const { workspaceId } = row
   const pages = await MetaPage.distinct('_id', { workspaceId, connectionId })
@@ -147,7 +153,7 @@ metaManagement.post(root + '/sync', async (req, res) => {
 })
 
 async function failedDeliveries(req: Request) {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   const pageIds = await MetaPage.distinct('_id', {
     workspaceId: row.workspaceId,
     connectionId: String(row._id),
@@ -217,7 +223,7 @@ export async function subscribeMetaPage(
 }
 
 metaManagement.patch(root + '/pages/:pageId', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   const _id = id.parse(req.params.pageId)
   const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body)
   const scope = { workspaceId: row.workspaceId, connectionId: String(row._id) }
@@ -240,7 +246,7 @@ const formChange = z
   .strict()
   .refine((value) => Object.keys(value).length > 0)
 metaManagement.patch(root + '/forms/:formId', async (req, res) => {
-  const row = await connection(req)
+  const row = await visibleMetaConnection(req)
   const formId = id.parse(req.params.formId)
   const changes = formChange.parse(req.body)
   const { access } = await metaAccess(row.workspaceId, req.userId)
@@ -270,11 +276,23 @@ metaManagement.patch(root + '/forms/:formId', async (req, res) => {
         return failure(404, 'Campaign not found.')
     }
     await MetaLeadForm.updateOne({ workspaceId, _id: formId }, changes, { session })
+    await MetaAudit.create(
+      [
+        {
+          workspaceId,
+          connectionId: String(row._id),
+          actorId: req.userId,
+          action: 'form.update',
+          target: formId,
+        },
+      ],
+      { session },
+    )
   })
   res.json({ ok: true })
 })
 
-export async function disconnectMeta(workspaceId: string, connectionId: string) {
+export async function disconnectMeta(workspaceId: string, connectionId: string, actorId?: string) {
   return withMetaLease(workspaceId, connectionId, async () => {
     const scope = { workspaceId, connectionId }
     const row = await MetaConnection.findOne({ workspaceId, _id: connectionId }).select(
@@ -311,6 +329,10 @@ export async function disconnectMeta(workspaceId: string, connectionId: string) 
       }
     }
     await transaction(async (session) => {
+      await MetaAudit.create(
+        [{ workspaceId, connectionId, actorId, action: 'connection.disconnect' }],
+        { session },
+      )
       await MetaLeadForm.deleteMany(
         { workspaceId, pageId: { $in: pages.map((page) => String(page._id)) } },
         { session },
@@ -332,7 +354,7 @@ export async function disconnectMeta(workspaceId: string, connectionId: string) 
 }
 
 metaManagement.delete(root, async (req, res) => {
-  const row = await connection(req)
-  const cleanupPending = await disconnectMeta(row.workspaceId, String(row._id))
+  const row = await visibleMetaConnection(req)
+  const cleanupPending = await disconnectMeta(row.workspaceId, String(row._id), req.userId)
   res.json({ ok: true, cleanupPending })
 })

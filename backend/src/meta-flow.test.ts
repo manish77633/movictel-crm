@@ -673,26 +673,30 @@ test(
         },
       )
 
-      await t.test('Token health transitions notify only the workspace owners once', async () => {
-        const expectHealth = async (value: string) => {
-          await MetaConnection.updateOne({ _id: connection }, { nextHealthCheckAt: new Date(0) })
-          await checkDueMetaTokens(() => assert.fail('Health check failed'))
-          assert.equal((await MetaConnection.findById(connection))?.health, value)
-        }
-        await expectHealth('valid')
-        health.expires_at = Math.floor(Date.now() / 1000) + 2 * 86_400
-        await expectHealth('expiring')
-        health = { ...health, is_valid: false }
-        await expectHealth('invalid')
-        const notifications = await Notification.find({ leadId: null })
-          .select('userId workspaceId')
-          .lean()
-        assert.deepEqual(
-          notifications.map(({ userId }) => userId).sort(),
-          [owner.userId, coOwner.userId].sort(),
-        )
-        assert.ok(notifications.every((item) => item.workspaceId === workspace))
-      })
+      await t.test(
+        'Token health transitions notify workspace owners and the eligible connection creator once',
+        async () => {
+          const expectHealth = async (value: string) => {
+            await MetaConnection.updateOne({ _id: connection }, { nextHealthCheckAt: new Date(0) })
+            await checkDueMetaTokens(() => assert.fail('Health check failed'))
+            assert.equal((await MetaConnection.findById(connection))?.health, value)
+          }
+          await MetaConnection.updateOne({ _id: connection }, { createdBy: clientA.userId })
+          await expectHealth('valid')
+          health.expires_at = Math.floor(Date.now() / 1000) + 2 * 86_400
+          await expectHealth('expiring')
+          health = { ...health, is_valid: false }
+          await expectHealth('invalid')
+          const notifications = await Notification.find({ leadId: null })
+            .select('userId workspaceId')
+            .lean()
+          assert.deepEqual(
+            notifications.map(({ userId }) => userId).sort(),
+            [owner.userId, coOwner.userId, clientA.userId].sort(),
+          )
+          assert.ok(notifications.every((item) => item.workspaceId === workspace))
+        },
+      )
       await t.test(
         'Expired Page credentials mark the connection for reconnect and expose scoped retry',
         async () => {
@@ -711,6 +715,32 @@ test(
           assert.equal((await WebhookEvent.findById(expired._id))?.status, 'pending')
         },
       )
+      await t.test(
+        'Signed deauthorization revokes a connection and rejects a tampered payload',
+        async () => {
+          const row = await MetaConnection.findById(connection).lean()
+          assert.ok(row?.fbUserId)
+          const encoded = Buffer.from(
+            JSON.stringify({
+              algorithm: 'HMAC-SHA256',
+              user_id: row.fbUserId,
+              issued_at: Math.floor(Date.now() / 1000),
+            }),
+          ).toString('base64url')
+          const signature = createHmac('sha256', process.env.META_APP_SECRET!)
+            .update(encoded)
+            .digest('base64url')
+          const send = (value: string) =>
+            http(origin + '/meta/deauthorize', {
+              method: 'POST',
+              body: new URLSearchParams({ signed_request: value }),
+            })
+          assert.equal((await send(signature + '.' + encoded + 'A')).status, 403)
+          assert.notEqual((await MetaConnection.findById(connection))?.status, 'revoked')
+          assert.equal((await send(signature + '.' + encoded)).status, 200)
+          assert.equal((await MetaConnection.findById(connection))?.status, 'revoked')
+        },
+      )
       const disconnected = await request(root, clientA, 'DELETE')
       assert.equal(disconnected.status, 200)
       assert.deepEqual(await disconnected.json(), { ok: true, cleanupPending: true })
@@ -718,6 +748,45 @@ test(
       assert.equal(await MetaPage.countDocuments({ workspaceId: workspace }), 0)
       assert.equal(await MetaLeadForm.countDocuments({ workspaceId: workspace }), 0)
       assert.equal(await Lead.countDocuments({ workspaceId: workspace }), 2)
+      await t.test(
+        'Signed data deletion removes the app user connection and returns an idempotent receipt',
+        async () => {
+          const row = await MetaConnection.create({
+            workspaceId: workspace,
+            fbUserId: '98765',
+            createdBy: clientA.userId,
+            encryptedUserToken: metaConfig.tokenCipher.encrypt('synthetic-deletion-token'),
+          })
+          const payload = Buffer.from(
+            JSON.stringify({
+              algorithm: 'HMAC-SHA256',
+              user_id: '98765',
+              issued_at: Math.floor(Date.now() / 1000),
+            }),
+          ).toString('base64url')
+          const signature = createHmac('sha256', process.env.META_APP_SECRET!)
+            .update(payload)
+            .digest('base64url')
+          const send = (signed: string) =>
+            http(origin + '/meta/data-deletion', {
+              method: 'POST',
+              body: new URLSearchParams({ signed_request: signed }),
+            })
+          assert.equal((await send(signature + '.' + payload + 'A')).status, 403)
+          assert.ok(await MetaConnection.exists({ _id: row._id }))
+          const response = await send(signature + '.' + payload)
+          assert.equal(response.status, 200)
+          const receipt = await response.json()
+          assert.equal(new URL(receipt.url).pathname, '/data-deletion')
+          assert.ok(!(await MetaConnection.exists({ _id: row._id })))
+          assert.equal(await Lead.countDocuments({ workspaceId: workspace }), 2)
+          assert.deepEqual(await (await send(signature + '.' + payload)).json(), receipt)
+          assert.equal(
+            (await http(origin + '/meta/data-deletion/' + receipt.confirmation_code)).status,
+            200,
+          )
+        },
+      )
       for (const path of ['10/subscribed_apps', 'me/permissions'])
         assert.ok(graphCalls.some((call) => call.path === path && call.method === 'DELETE'))
 

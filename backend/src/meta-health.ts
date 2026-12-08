@@ -28,6 +28,7 @@ export async function checkDueMetaTokens(onFailure: () => void, now = new Date()
   if (!metaConfig.configured || !metaConfig.settings.META_AUTO_SYNC) return
   const { settings, tokenCipher } = metaConfig
   const due = {
+    status: { $ne: 'revoked' },
     pageTokenInvalidAt: null,
     conversionTokenInvalidAt: null,
     $or: [{ nextHealthCheckAt: null }, { nextHealthCheckAt: { $lte: now } }],
@@ -88,10 +89,11 @@ export async function saveMetaHealth(
 ) {
   const { workspaceId } = scope
   const prior = await MetaConnection.findOne(scope)
-    .select('health pageTokenInvalidAt conversionTokenInvalidAt')
+    .select('status health pageTokenInvalidAt conversionTokenInvalidAt createdBy')
     .session(session)
   if (
     !prior ||
+    prior.status === 'revoked' ||
     ((prior.pageTokenInvalidAt || prior.conversionTokenInvalidAt) && health !== 'invalid')
   )
     return
@@ -111,9 +113,19 @@ export async function saveMetaHealth(
     role: 'owner',
     userId: { $type: 'string' },
   }).session(session)
-  if (owners.length)
+  const creator =
+    prior.createdBy &&
+    (await Member.exists({
+      workspaceId,
+      userId: prior.createdBy,
+      clientTeamOwnerId: null,
+      role: { $in: ['owner', 'admin', 'client'] },
+    }).session(session))
+  const recipients = new Set(owners)
+  if (creator && prior.createdBy) recipients.add(prior.createdBy)
+  if (recipients.size)
     await Notification.insertMany(
-      owners.map((userId) => ({
+      [...recipients].map((userId) => ({
         workspaceId,
         userId,
         text: 'Reconnect Facebook Lead Ads to keep receiving leads.',

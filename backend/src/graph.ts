@@ -25,6 +25,31 @@ export class GraphError extends Error {
     super('Meta could not complete this operation.')
   }
 }
+export function graphUsageDelay(headers: Headers) {
+  const highUsage = z.record(z.string(), z.unknown())
+  for (const name of ['x-app-usage', 'x-business-use-case-usage']) {
+    const header = headers.get(name)
+    if (!header) continue
+    try {
+      const usage = highUsage.parse(JSON.parse(header))
+      const reports = name === 'x-app-usage' ? [usage] : Object.values(usage).flat()
+      const saturated = reports.some((report) => {
+        const fields = highUsage.safeParse(report)
+        return (
+          fields.success &&
+          ['call_count', 'total_cputime', 'total_time'].some(
+            (key) => typeof fields.data[key] === 'number' && Number(fields.data[key]) >= 80,
+          )
+        )
+      })
+      if (saturated) return 1000
+    } catch {
+      // Ignore malformed provider telemetry.
+    }
+  }
+  return 0
+}
+
 let throttleUntil = 0
 
 export async function graph<T>(
@@ -59,17 +84,8 @@ export async function graph<T>(
     } catch {
       // Fetch errors may include credential-bearing request URLs.
     }
-    const usage = response?.headers.get('x-app-usage')
-    if (usage) {
-      try {
-        if (
-          Object.values(JSON.parse(usage)).some((value) => typeof value === 'number' && value >= 80)
-        )
-          throttleUntil = Date.now() + 1000
-      } catch {
-        // Ignore malformed usage telemetry.
-      }
-    }
+    if (response)
+      throttleUntil = Math.max(throttleUntil, Date.now() + graphUsageDelay(response.headers))
     const result = providerError.safeParse(payload)
     if (response?.ok && payload !== undefined && !result.success) return payload as T
     const code = result.data?.error.code

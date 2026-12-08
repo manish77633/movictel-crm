@@ -80,6 +80,7 @@ async function target(workspaceId: string, value: Delivery, session?: ClientSess
     .lean()
   if (
     !connection ||
+    connection.status === 'revoked' ||
     !campaign ||
     !(await Workspace.exists({ _id: workspaceId, archivedAt: null }).session(session ?? null))
   )
@@ -310,7 +311,11 @@ export async function processMetaDelivery(eventId: string, now = new Date()) {
   })
   if (errorClass)
     log.warn(
-      { eventId, leadId: parsed.data?.leadId, formId: parsed.data?.formId, errorClass },
+      {
+        eventId,
+        errorClass,
+        ...((event.attempts ?? 0) >= 5 && { alert: 'meta_intake_retries_exhausted' }),
+      },
       'Meta intake did not complete',
     )
 }

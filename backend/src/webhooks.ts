@@ -115,6 +115,15 @@ webhooks.post('/:provider', async (req, res) => {
         const page = await MetaPage.findOne({ pageId }).lean()
         if (page) {
           const metaPageId = String(page._id)
+          const receivedAt = new Date()
+          await MetaPage.updateOne(
+            {
+              _id: metaPageId,
+              workspaceId: page.workspaceId,
+              $or: [{ lastWebhookAt: null }, { lastWebhookAt: { $lte: receivedAt } }],
+            },
+            { lastWebhookAt: receivedAt },
+          )
           const form = await MetaLeadForm.findOne({
             workspaceId: page.workspaceId,
             pageId: metaPageId,
@@ -127,7 +136,7 @@ webhooks.post('/:provider', async (req, res) => {
               : !form.campaignConnectionId
                 ? 'unmapped_form'
                 : undefined
-          if (reason) log.info({ pageId, formId, leadId, reason }, 'Ignored Meta delivery')
+          if (reason) log.info({ reason }, 'Ignored Meta delivery')
           else if (await Workspace.exists({ _id: page.workspaceId, archivedAt: null }))
             queued.push({
               workspaceId: page.workspaceId,
@@ -138,7 +147,7 @@ webhooks.post('/:provider', async (req, res) => {
         }
         // TODO(Phase 5): Remove the development-only legacy Facebook form lookup.
         if (production) {
-          log.info({ pageId, formId, leadId, reason: 'unknown_page' }, 'Ignored Meta delivery')
+          log.info({ reason: 'unknown_page' }, 'Ignored Meta delivery')
           continue
         }
         const form = await FacebookForm.findOne({
