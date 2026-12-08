@@ -4,13 +4,23 @@ import { required } from './config.js'
 import { failure } from './runtime.js'
 
 const providerError = z.object({
-  error: z.object({ code: z.number().optional(), is_transient: z.boolean().optional() }),
+  error: z.object({
+    code: z.number().optional(),
+    is_transient: z.boolean().optional(),
+    fbtrace_id: z
+      .string()
+      .max(128)
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .optional()
+      .catch(undefined),
+  }),
 })
 export class GraphError extends Error {
   readonly status = 502
   constructor(
     readonly kind:
       'token_expired' | 'permission_missing' | 'rate_limited' | 'transient' | 'provider_error',
+    readonly fbtraceId?: string,
   ) {
     super('Meta could not complete this operation.')
   }
@@ -80,7 +90,7 @@ export async function graph<T>(
       !['rate_limited', 'transient'].includes(kind) ||
       (method === 'POST' && !path.endsWith('/subscribed_apps'))
     )
-      throw new GraphError(kind)
+      throw new GraphError(kind, result.data?.error.fbtrace_id)
     const retryAfter = Number(response?.headers.get('retry-after'))
     await delay(Math.min(5000, Math.max(250 * 2 ** attempt, retryAfter * 1000 || 0)))
   }

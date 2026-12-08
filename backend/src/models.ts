@@ -114,6 +114,7 @@ export const Lead = collection(
     externalId: String,
     metaLeadId: String,
     metaFormId: String,
+    metaConnectionId: String,
     metaClientId: String,
   },
   [
@@ -389,6 +390,7 @@ export const MetaConnection = collection('MetaConnection', {
   health: String,
   nextHealthCheckAt: Date,
   pageTokenInvalidAt: Date,
+  conversionTokenInvalidAt: Date,
   createdBy: { type: String, required: true },
 })
 export const MetaPage = collection(
@@ -431,7 +433,14 @@ export const MetaAdAccount = collection(
 )
 export const MetaDataset = collection(
   'MetaDataset',
-  { datasetId: { type: String, required: true }, connectionId: { type: String, required: true } },
+  {
+    datasetId: { type: String, required: true },
+    connectionId: { type: String, required: true },
+    campaignIds: [String],
+    connectionDefault: Boolean,
+    tokenInvalidAt: Date,
+    encryptedAccessToken: { type: String, select: false },
+  },
   [[{ workspaceId: 1, connectionId: 1, datasetId: 1 }, { unique: true }]],
 )
 export const MetaStageEventMapping = collection(
@@ -446,9 +455,24 @@ export const MetaStageEventMapping = collection(
 export const LeadEvent = collection('LeadEvent', {
   leadId: { type: String, required: true },
   type: { type: String, required: true },
-  status: { type: String, enum: ['pending', 'sent', 'failed'], default: 'pending' },
+  status: { type: String, enum: ['pending', 'sent', 'failed', 'skipped'], default: 'pending' },
   eventId: { type: String, required: true, unique: true },
   payloadHash: String,
+  eventName: String,
+  stage: String,
+  occurredAt: Date,
+  metaLeadId: { type: String, select: false },
+  hashedEmail: { type: String, select: false },
+  hashedPhone: { type: String, select: false },
+  datasetRecordId: String,
+  connectionId: String,
+  campaignId: String,
+  clientId: String,
+  errorClass: String,
+  fbtraceId: String,
+  leaseUntil: Date,
+  nextAttemptAt: Date,
+  retryGeneration: Number,
   attempts: { type: Number, default: 0, min: 0 },
   error: String,
   sentAt: Date,

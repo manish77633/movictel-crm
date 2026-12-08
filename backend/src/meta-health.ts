@@ -29,6 +29,7 @@ export async function checkDueMetaTokens(onFailure: () => void, now = new Date()
   const { settings, tokenCipher } = metaConfig
   const due = {
     pageTokenInvalidAt: null,
+    conversionTokenInvalidAt: null,
     $or: [{ nextHealthCheckAt: null }, { nextHealthCheckAt: { $lte: now } }],
   }
   const rows = await MetaConnection.find(due).select('workspaceId').limit(100).lean()
@@ -87,9 +88,13 @@ export async function saveMetaHealth(
 ) {
   const { workspaceId } = scope
   const prior = await MetaConnection.findOne(scope)
-    .select('health pageTokenInvalidAt')
+    .select('health pageTokenInvalidAt conversionTokenInvalidAt')
     .session(session)
-  if (!prior || (prior.pageTokenInvalidAt && health !== 'invalid')) return
+  if (
+    !prior ||
+    ((prior.pageTokenInvalidAt || prior.conversionTokenInvalidAt) && health !== 'invalid')
+  )
+    return
   await MetaConnection.updateOne(
     scope,
     {
