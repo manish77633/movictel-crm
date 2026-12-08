@@ -2,8 +2,8 @@ import { transaction } from './database.js'
 import { Router } from 'express'
 import mongoose from 'mongoose'
 import { randomUUID } from 'node:crypto'
-import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
-import { clientAssignees } from './client-assignment.js'
+import { releaseLeadDigests } from './lead-notifications.js'
+import { writeImportedLeads } from './imported-leads.js'
 import { campaignTabRules } from './campaign-access.js'
 import { setTimeout } from 'node:timers/promises'
 import { z } from 'zod'
@@ -667,8 +667,9 @@ async function writeSheetLeads(
   let imported = 0
   let updated = 0
   for (let offset = 0; offset < leads.length; offset += 500) {
-    const result = await Lead.bulkWrite(
-      leads.slice(offset, offset + 500).map((lead) => ({
+    const batch = leads.slice(offset, offset + 500)
+    const result = await writeImportedLeads(
+      batch.map((lead) => ({
         updateOne: {
           filter: {
             workspaceId: row.workspaceId,
@@ -700,45 +701,17 @@ async function writeSheetLeads(
           timestamps: false,
         },
       })),
-      { ordered: false, session },
-    )
-    const inserted = Object.entries(result.upsertedIds).sort(([a], [b]) => Number(a) - Number(b))
-    const insertedIds = inserted.map(([, id]) => id)
-    const assignees = await clientAssignees(
-      row.workspaceId,
-      row.id,
-      inserted.length,
-      session,
-      tab.sheetId,
-    )
-    if (assignees.length) {
-      await Lead.bulkWrite(
-        insertedIds.map((leadId, index) => ({
-          updateOne: {
-            filter: { _id: leadId },
-            update: { $set: { assignedTo: assignees[index] } },
-            timestamps: false,
-          },
-        })),
-        { session },
-      )
-    }
-    if (batchId && inserted.length) {
-      await queueLeadAlerts(
-        row.workspaceId,
+      {
+        workspaceId: row.workspaceId,
+        campaignId: row.id,
+        tabId: tab.sheetId,
+        campaign: row.campaignName || 'Google Sheets',
+        tab: tab.title,
         batchId,
-        row.id,
-        tab.sheetId,
-        row.campaignName || 'Google Sheets',
-        tab.title,
-        inserted.map(([index, leadId], position) => ({
-          id: String(leadId),
-          name: leads[offset + Number(index)].name,
-          assignedTo: assignees[position],
-        })),
-        session,
-      )
-    }
+        names: batch.map((lead) => lead.name),
+      },
+      session,
+    )
     imported += result.upsertedCount
     updated += result.modifiedCount
   }

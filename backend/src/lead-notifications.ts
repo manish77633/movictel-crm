@@ -29,11 +29,12 @@ export async function queueLeadAlerts(
   workspaceId: string,
   batchId: string,
   campaignSheetId: string,
-  tabId: number,
+  tabId: number | undefined,
   campaign: string,
   tab: string,
   leads: IncomingLead[],
   session: ClientSession,
+  clientId?: string,
 ) {
   if (!leads.length) return
   const members = await Member.find({ workspaceId, role: 'client' }).session(session).lean()
@@ -41,6 +42,7 @@ export async function queueLeadAlerts(
     (member) =>
       member.userId &&
       !member.clientTeamOwnerId &&
+      (!clientId || String(member._id) === clientId) &&
       canAccessCampaignTab(member, campaignSheetId, tabId),
   )
   const ownerIds = new Set(owners.map((owner) => String(owner._id)))
