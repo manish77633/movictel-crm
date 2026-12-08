@@ -8,12 +8,9 @@ import {
   Integration,
   Lead,
   Message,
-  MetaPage,
-  MetaLeadForm,
-  MetaConnection,
-  SheetConnection,
   WebhookEvent,
 } from './models.js'
+import { log } from './logging.js'
 import { env, production } from './config.js'
 import { metaConfig } from './meta-config.js'
 import { graph } from './graph.js'
@@ -22,52 +19,27 @@ import { publish, schedule } from './runtime.js'
 import { inbound, delivery } from './webhooks.js'
 import { id, providerId } from './validation.js'
 
-export function normalizeLead(answers: Record<string, string[]>, id: string) {
-  const first = (key: string) => answers[key]?.[0]?.trim() || ''
-  const number = (first('phone_number') || first('phone')).replace(/[\s().-]/g, '')
-  return {
-    name: (
-      first('full_name') ||
-      [first('first_name'), first('last_name')].filter(Boolean).join(' ') ||
-      'Lead ' + id
-    ).slice(0, 160),
-    phone: /^\+[1-9]\d{7,14}$/.test(number) ? number : undefined,
-    email: first('email').slice(0, 254),
-    company: first('company_name') || first('company'),
-    answers,
-  }
-}
+import { normalizeLead } from './meta-lead-fields.js'
+import { dueMetaDelivery, processMetaDelivery } from './meta-intake.js'
+
+export { normalizeLead } from './meta-lead-fields.js'
 async function facebookLead(workspaceId: string, value: unknown, eventKey: string) {
-  const { pageId, formId, leadId, historical, metaPageId } = z
+  const { pageId, formId, leadId, historical } = z
     .object({
       pageId: providerId,
       formId: providerId,
       leadId: providerId,
       historical: z.boolean().optional(),
-      metaPageId: id.optional(),
     })
     .parse(value)
-  const page =
-    metaPageId && (await MetaPage.findOne({ workspaceId, _id: metaPageId, pageId }).lean())
-  if (metaPageId && (!page || (!historical && !page.webhookSubscribed))) return
-  const metaForm =
-    metaPageId &&
-    (await MetaLeadForm.findOne({ workspaceId, pageId: metaPageId, formId, enabled: true }).lean())
-  const form = metaPageId
-    ? metaForm
-    : await FacebookForm.findOne({
-        workspaceId,
-        pageId,
-        externalId: formId,
-        selected: true,
-      })
-  if (!form) return
+  if (!(await FacebookForm.exists({ workspaceId, pageId, externalId: formId, selected: true })))
+    return
   const fetched = await graph<{
     field_data?: { name: string; values: string[] }[]
     campaign_name?: string
     platform?: string
     created_time?: string
-  }>(leadId, await pageToken(workspaceId, pageId, metaPageId), {
+  }>(leadId, await pageToken(workspaceId, pageId), {
     fields: 'id,field_data,campaign_name,platform,created_time',
   })
   const answers = Object.fromEntries(
@@ -85,23 +57,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     const filter = { workspaceId, source, externalId: leadId }
     const existing = await Lead.findOne(filter).session(session)
     if (existing) return existing
-    const connection =
-      page &&
-      (await MetaConnection.findOne({ workspaceId, _id: page.connectionId }).session(session))
-    if (metaPageId && !connection) return
-    const campaignConnectionId = metaForm ? metaForm.campaignConnectionId : undefined
-    const campaign =
-      campaignConnectionId &&
-      (await SheetConnection.findOne({ workspaceId, _id: campaignConnectionId }).session(session))
-    const clientId = connection ? (connection.clientId ?? undefined) : undefined
-    const [assignedTo] = await clientAssignees(
-      workspaceId,
-      campaign ? campaignConnectionId : undefined,
-      1,
-      session,
-      undefined,
-      clientId,
-    )
+    const [assignedTo] = await clientAssignees(workspaceId, undefined, 1, session)
     const [created] = await Lead.create(
       [
         {
@@ -109,10 +65,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
           ...normalizeLead(answers, leadId),
           pageId,
           formId,
-          campaign: campaign ? campaign.campaignName : fetched.campaign_name,
-          campaignSheetId: campaign ? campaignConnectionId : undefined,
-          campaignSheetName: campaign ? campaign.campaignName : undefined,
-          ...(metaPageId && { metaLeadId: leadId, metaFormId: formId, metaClientId: clientId }),
+          campaign: fetched.campaign_name,
           status: 'New',
           consent,
           consentAt: consent === 'granted' ? new Date() : undefined,
@@ -257,17 +210,45 @@ async function whatsappEvent(workspaceId: string, value: unknown) {
     )
   })
 }
-export function pendingEventFilter() {
+export function pendingEventFilter(now = new Date()) {
   return {
     status: 'pending',
-    ...(production && {
-      $or: metaConfig.configured
+    $or: [
+      ...(!production
         ? [
-            { provider: 'facebook', 'payload.metaPageId': { $exists: true } },
+            { provider: 'whatsapp' },
+            { provider: 'facebook', 'payload.metaPageId': { $exists: false } },
+            { provider: 'facebook-sync', 'payload.connectionId': { $exists: false } },
+          ]
+        : []),
+      ...(metaConfig.configured
+        ? [
+            dueMetaDelivery(now),
             { provider: 'facebook-sync', 'payload.connectionId': { $exists: true } },
           ]
-        : [{ provider: { $in: [] } }],
-    }),
+        : []),
+    ],
+  }
+}
+
+export async function drainMetaEvents() {
+  if (!metaConfig.configured) return
+  const events = await WebhookEvent.find({
+    $or: [
+      dueMetaDelivery(new Date()),
+      { provider: 'facebook-sync', status: 'pending', 'payload.connectionId': { $exists: true } },
+    ],
+  })
+    .sort('createdAt')
+    .limit(100)
+    .select('_id')
+  for (const event of events) {
+    const eventId = String(event._id)
+    try {
+      await processEvent(eventId)
+    } catch {
+      log.warn({ eventId }, 'Could not process queued Meta job')
+    }
   }
 }
 
@@ -275,11 +256,35 @@ export async function processEvent(eventId: string) {
   const event = await WebhookEvent.findOne({ _id: eventId, ...pendingEventFilter() }).lean()
   if (!event?.workspaceId) return
   const { workspaceId } = event
-  if (event.provider === 'facebook')
+  if (event.provider === 'facebook') {
+    if (typeof event.payload === 'object' && event.payload && 'metaPageId' in event.payload)
+      return processMetaDelivery(eventId)
     await facebookLead(workspaceId, event.payload, event.eventKey || eventId)
+  }
   if (event.provider === 'facebook-sync') {
     const { connectionId } = z.object({ connectionId: id.optional() }).parse(event.payload || {})
-    await syncFacebook(workspaceId, connectionId)
+    const leaseUntil = new Date(Date.now() + 600_000)
+    const lease = { _id: eventId, leaseUntil }
+    const claim = await WebhookEvent.findOneAndUpdate(
+      {
+        _id: eventId,
+        status: 'pending',
+        $or: [{ leaseUntil: null }, { leaseUntil: { $lte: new Date() } }],
+      },
+      { leaseUntil },
+    )
+    if (!claim) return
+    try {
+      await syncFacebook(workspaceId, connectionId)
+      await WebhookEvent.updateOne(lease, {
+        status: 'processed',
+        $unset: { leaseUntil: 1, payload: 1 },
+      })
+    } finally {
+      await WebhookEvent.updateOne(lease, { $unset: { leaseUntil: 1 } })
+    }
+    publish(workspaceId)
+    return
   }
   if (event.provider === 'whatsapp') await whatsappEvent(workspaceId, event.payload)
   await WebhookEvent.updateOne({ _id: eventId }, { status: 'processed', $unset: { payload: 1 } })

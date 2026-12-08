@@ -11,6 +11,8 @@ import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { syncDueSheets } from './sheet-sources.js'
 import { checkDueMetaTokens } from './meta-health.js'
+import { drainMetaEvents } from './incoming.js'
+import { syncDueMetaForms } from './meta-poll.js'
 import { metaConfig } from './meta-config.js'
 
 required('ACCESS_SECRET')
@@ -67,7 +69,7 @@ io.on('connection', (socket) => {
   }, 15000)
   socket.once('disconnect', () => clearInterval(timer))
 })
-const worker = env.RUN_WORKER === 'false' ? undefined : await startWorker()
+const worker = env.RUN_WORKER === 'false' || !env.REDIS_URL ? undefined : await startWorker()
 server.listen(Number(env.PORT || 4000), () => log.info('movictel-crm API listening'))
 let sheetSync: Promise<void> | undefined
 function pollSheets() {
@@ -97,6 +99,24 @@ function pollMetaHealth() {
 const metaHealthTimer = setInterval(pollMetaHealth, 60_000)
 metaHealthTimer.unref()
 pollMetaHealth()
+let metaIntakeRun: Promise<void> | undefined
+function pollMetaIntake() {
+  if (metaIntakeRun || !metaConfig.configured) return
+  metaIntakeRun = Promise.allSettled([
+    syncDueMetaForms((formId) => log.warn({ formId }, 'Meta form poll failed')),
+    worker ? Promise.resolve() : drainMetaEvents(),
+  ])
+    .then((results) => {
+      if (results.some((result) => result.status === 'rejected'))
+        log.warn('Could not run Meta intake.')
+    })
+    .finally(() => {
+      metaIntakeRun = undefined
+    })
+}
+const metaIntakeTimer = setInterval(pollMetaIntake, 5_000)
+metaIntakeTimer.unref()
+pollMetaIntake()
 let digestRun: Promise<void> | undefined
 let newDigestReady = false
 function notifyDigestReady() {
@@ -132,6 +152,7 @@ async function shutdown() {
   clearInterval(expiryTimer)
   clearInterval(sheetTimer)
   clearInterval(metaHealthTimer)
+  clearInterval(metaIntakeTimer)
   clearInterval(digestTimer)
   registerLeadDigestDispatcher()
   newDigestReady = false
@@ -140,6 +161,7 @@ async function shutdown() {
   await worker?.()
   await sheetSync
   await metaHealthRun
+  await metaIntakeRun
   await disconnectDatabase()
 }
 process.once('SIGINT', () => void shutdown())

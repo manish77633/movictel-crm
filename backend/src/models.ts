@@ -235,7 +235,17 @@ export const FacebookForm = collection(
 )
 export const WebhookEvent = collection(
   'WebhookEvent',
-  { provider: String, eventKey: String, payload: fields, status: String },
+  {
+    provider: String,
+    eventKey: String,
+    payload: fields,
+    status: String,
+    attempts: Number,
+    nextAttemptAt: Date,
+    leaseUntil: Date,
+    retryGeneration: Number,
+    errorClass: String,
+  },
   [[{ provider: 1, eventKey: 1 }, { unique: true }], [{ status: 1, createdAt: 1 }]],
 )
 export const Conversation = collection(
@@ -378,6 +388,7 @@ export const MetaConnection = collection('MetaConnection', {
   leaseUntil: Date,
   health: String,
   nextHealthCheckAt: Date,
+  pageTokenInvalidAt: Date,
   createdBy: { type: String, required: true },
 })
 export const MetaPage = collection(
@@ -404,6 +415,8 @@ export const MetaLeadForm = collection(
     campaignConnectionId: String,
     enabled: { type: Boolean, default: false },
     lastPolledAt: Date,
+    pollLeaseUntil: Date,
+    nextPollAt: Date,
   },
   [[{ workspaceId: 1, pageId: 1, formId: 1 }, { unique: true }]],
 )

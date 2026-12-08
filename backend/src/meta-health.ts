@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import { z } from 'zod'
 import { transaction } from './database.js'
 import { graph, GraphError } from './graph.js'
@@ -26,7 +27,10 @@ export function tokenHealth(valid: boolean, expiresAt: Date | null, now: Date) {
 export async function checkDueMetaTokens(onFailure: () => void, now = new Date()) {
   if (!metaConfig.configured || !metaConfig.settings.META_AUTO_SYNC) return
   const { settings, tokenCipher } = metaConfig
-  const due = { $or: [{ nextHealthCheckAt: null }, { nextHealthCheckAt: { $lte: now } }] }
+  const due = {
+    pageTokenInvalidAt: null,
+    $or: [{ nextHealthCheckAt: null }, { nextHealthCheckAt: { $lte: now } }],
+  }
   const rows = await MetaConnection.find(due).select('workspaceId').limit(100).lean()
   for (const candidate of rows) {
     const { workspaceId } = candidate
@@ -65,38 +69,51 @@ export async function checkDueMetaTokens(onFailure: () => void, now = new Date()
           }
         }
         const health = tokenHealth(valid, expiresAt, now)
-        await transaction(async (session) => {
-          await MetaConnection.updateOne(
-            scope,
-            {
-              health,
-              tokenExpiresAt: expiresAt,
-              status: health === 'invalid' ? 'expired' : 'active',
-              nextHealthCheckAt: new Date(now.getTime() + day),
-            },
-            { session },
-          )
-          if (health === 'valid' || row.health === 'expiring' || row.health === 'invalid') return
-          const owners = await Member.distinct('userId', {
-            workspaceId,
-            role: 'owner',
-            userId: { $type: 'string' },
-          }).session(session)
-          if (owners.length)
-            await Notification.insertMany(
-              owners.map((userId) => ({
-                workspaceId,
-                userId,
-                text: 'Reconnect Facebook Lead Ads to keep receiving leads.',
-                read: false,
-              })),
-              { session },
-            )
-        })
+        await transaction((session) => saveMetaHealth(scope, health, expiresAt, now, session))
         if (health !== row.health) publish(workspaceId)
       })
     } catch (error) {
       if ((error as { status?: number }).status !== 409) onFailure()
     }
   }
+}
+
+export async function saveMetaHealth(
+  scope: { workspaceId: string; _id: string },
+  health: ReturnType<typeof tokenHealth>,
+  expiresAt: Date | null,
+  now: Date,
+  session: ClientSession,
+) {
+  const { workspaceId } = scope
+  const prior = await MetaConnection.findOne(scope)
+    .select('health pageTokenInvalidAt')
+    .session(session)
+  if (!prior || (prior.pageTokenInvalidAt && health !== 'invalid')) return
+  await MetaConnection.updateOne(
+    scope,
+    {
+      health,
+      tokenExpiresAt: expiresAt,
+      status: health === 'invalid' ? 'expired' : 'active',
+      nextHealthCheckAt: new Date(now.getTime() + day),
+    },
+    { session },
+  )
+  if (health === 'valid' || prior.health === 'expiring' || prior.health === 'invalid') return
+  const owners = await Member.distinct('userId', {
+    workspaceId,
+    role: 'owner',
+    userId: { $type: 'string' },
+  }).session(session)
+  if (owners.length)
+    await Notification.insertMany(
+      owners.map((userId) => ({
+        workspaceId,
+        userId,
+        text: 'Reconnect Facebook Lead Ads to keep receiving leads.',
+        read: false,
+      })),
+      { session },
+    )
 }

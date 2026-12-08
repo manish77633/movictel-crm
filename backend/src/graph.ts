@@ -95,14 +95,26 @@ const listSchema = z.object({
     })
     .optional(),
 })
-export async function graphList<T>(path: string, token: string, fields: string) {
+export async function graphList<T>(
+  path: string,
+  token: string,
+  fields: string,
+  query: Record<string, string> = {},
+  onPage?: () => Promise<void>,
+) {
   const result: T[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
   for (let page = 0; page < 100; page++) {
     const list = listSchema.parse(
-      await graph(path, token, { fields, limit: '100', ...(cursor && { after: cursor }) }),
+      await graph(path, token, {
+        ...query,
+        fields,
+        limit: '100',
+        ...(cursor && { after: cursor }),
+      }),
     )
+    await onPage?.()
     result.push(...(list.data as T[]))
     if (!list.paging?.next) return result
     cursor = list.paging.cursors?.after

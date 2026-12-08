@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import type { Server } from 'socket.io'
 import type { Request } from 'express'
 import {
@@ -152,13 +153,16 @@ export async function schedule(
   trigger: string,
   eventKey: string,
   formId?: string,
+  session?: ClientSession,
 ) {
   const rules = await Automation.find({
     workspaceId,
     trigger,
     enabled: true,
     $or: [{ formId: null }, { formId }],
-  }).lean()
+  })
+    .session(session ?? null)
+    .lean()
   await Promise.all(
     rules.map((rule) =>
       Execution.updateOne(
@@ -170,7 +174,7 @@ export async function schedule(
             status: 'pending',
           },
         },
-        { upsert: true },
+        { upsert: true, session },
       ),
     ),
   )

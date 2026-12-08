@@ -13,9 +13,11 @@ import {
   MetaOAuthState,
   MetaPage,
   SheetConnection,
+  WebhookEvent,
 } from './models.js'
 import { authenticate, failure, publish, workspaced } from './runtime.js'
 import { id } from './validation.js'
+import { metaDelivery } from './meta-intake.js'
 import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
@@ -140,6 +142,59 @@ metaManagement.post(root + '/sync', async (req, res) => {
     workspaceId + ':' + connectionId + ':' + Date.now(),
     { connectionId },
   )
+  res.status(202).json({ queued: true })
+})
+
+async function failedDeliveries(req: Request) {
+  const row = await connection(req)
+  const pageIds = await MetaPage.distinct('_id', {
+    workspaceId: row.workspaceId,
+    connectionId: String(row._id),
+  })
+  return {
+    workspaceId: row.workspaceId,
+    provider: 'facebook',
+    status: 'failed',
+    'payload.metaPageId': { $in: pageIds.map(String) },
+  }
+}
+
+metaManagement.get(root + '/failures', async (req, res) => {
+  const failures = await WebhookEvent.find(await failedDeliveries(req))
+    .select('payload attempts errorClass updatedAt')
+    .sort('-updatedAt')
+    .limit(100)
+    .lean()
+  res.json(
+    failures.flatMap((row) => {
+      const delivery = metaDelivery.safeParse(row.payload)
+      return delivery.success
+        ? [
+            {
+              _id: row._id,
+              leadgenId: delivery.data.leadId,
+              formId: delivery.data.formId,
+              errorClass: row.errorClass,
+              attempts: row.attempts,
+              updatedAt: row.updatedAt,
+            },
+          ]
+        : []
+    }),
+  )
+})
+
+metaManagement.post(root + '/failures/:eventId/retry', async (req, res) => {
+  const _id = id.parse(req.params.eventId)
+  const changed = await WebhookEvent.updateOne(
+    { ...(await failedDeliveries(req)), _id },
+    {
+      $set: { status: 'pending', nextAttemptAt: new Date(), attempts: 0 },
+      $inc: { retryGeneration: 1 },
+      $unset: { leaseUntil: 1, errorClass: 1 },
+    },
+  )
+  if (!changed.matchedCount) return failure(404, 'Failed delivery not found.')
   res.status(202).json({ queued: true })
 })
 

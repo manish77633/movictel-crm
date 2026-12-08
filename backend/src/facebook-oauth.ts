@@ -233,6 +233,7 @@ async function completeOAuth(state: State, code: string) {
           health: 'valid',
           nextHealthCheckAt: new Date(),
         },
+        $unset: { pageTokenInvalidAt: 1 },
         $setOnInsert: { createdBy: state.userId },
       },
       { new: true, upsert: true, session },

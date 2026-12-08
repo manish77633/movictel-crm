@@ -273,7 +273,10 @@ export async function startWorker() {
       { status: 'unknown' },
     )
     const [events, messages, executions, tasks] = await Promise.all([
-      WebhookEvent.find(pendingEventFilter()).sort('createdAt').select('_id').limit(100),
+      WebhookEvent.find(pendingEventFilter())
+        .sort('createdAt')
+        .select('_id attempts retryGeneration')
+        .limit(100),
       production
         ? []
         : Message.find({ status: 'queued' }).sort('createdAt').select('_id').limit(100),
@@ -299,7 +302,16 @@ export async function startWorker() {
           name,
           { id },
           {
-            jobId: name + '-' + id,
+            jobId:
+              name +
+              '-' +
+              id +
+              (name === 'event' && 'attempts' in row
+                ? '-' +
+                  (row.attempts ?? 0) +
+                  '-' +
+                  ('retryGeneration' in row ? (row.retryGeneration ?? 0) : 0)
+                : ''),
             attempts: name === 'send' ? 1 : 5,
             backoff: { type: 'exponential', delay: 5000 },
             removeOnComplete: { age: 86400, count: 10000 },

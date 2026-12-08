@@ -194,6 +194,7 @@ export async function syncFacebook(workspaceId: string, connectionId?: string) {
     workspaceId,
     pageId: { $in: pages.map((page) => String(page._id)) },
     enabled: true,
+    campaignConnectionId: { $type: 'string' },
   }).lean()
   const sources = [
     ...forms.map((form) => ({
