@@ -112,6 +112,8 @@ export const Lead = collection(
     contactedAt: Date,
     archivedAt: Date,
     externalId: String,
+    metaLeadId: String,
+    metaFormId: String,
   },
   [
     [
@@ -122,6 +124,11 @@ export const Lead = collection(
     [{ workspaceId: 1, campaignSheetId: 1, archivedAt: 1, createdAt: -1 }],
     [{ workspaceId: 1, assignedTo: 1, status: 1 }],
     [{ workspaceId: 1, phone: 1, consent: 1 }],
+    // Keep existing index positions stable because SQL unique guard hashes include them.
+    [
+      { workspaceId: 1, metaLeadId: 1 },
+      { unique: true, partialFilterExpression: { metaLeadId: { $type: 'string' } } },
+    ],
   ],
 )
 export const Note = collection('LeadNote', { leadId: String, authorId: String, text: String }, [
@@ -348,6 +355,72 @@ export const Invitation = collection(
   { email: String, role: String, digest: String, expiresAt: Date },
   [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
 )
+export const MetaConnection = collection('MetaConnection', {
+  clientId: String,
+  fbUserId: { type: String, required: true },
+  encryptedUserToken: { type: String, required: true, select: false },
+  tokenExpiresAt: Date,
+  status: { type: String, enum: ['active', 'expired', 'revoked', 'error'], default: 'active' },
+  scopes: [String],
+  createdBy: { type: String, required: true },
+})
+export const MetaPage = collection(
+  'MetaPage',
+  {
+    connectionId: { type: String, required: true },
+    pageId: { type: String, required: true },
+    name: String,
+    encryptedPageToken: { type: String, required: true, select: false },
+    webhookSubscribed: { type: Boolean, default: false },
+  },
+  [[{ workspaceId: 1, connectionId: 1, pageId: 1 }, { unique: true }]],
+)
+export const MetaLeadForm = collection(
+  'MetaLeadForm',
+  {
+    // Internal MetaPage document ID, distinct from MetaPage.pageId (the provider ID).
+    pageId: { type: String, required: true },
+    formId: { type: String, required: true },
+    name: String,
+    campaignConnectionId: String,
+    enabled: { type: Boolean, default: false },
+    lastPolledAt: Date,
+  },
+  [[{ workspaceId: 1, pageId: 1, formId: 1 }, { unique: true }]],
+)
+export const MetaAdAccount = collection(
+  'MetaAdAccount',
+  {
+    connectionId: { type: String, required: true },
+    adAccountId: { type: String, required: true },
+    name: String,
+  },
+  [[{ workspaceId: 1, connectionId: 1, adAccountId: 1 }, { unique: true }]],
+)
+export const MetaDataset = collection(
+  'MetaDataset',
+  { datasetId: { type: String, required: true }, connectionId: { type: String, required: true } },
+  [[{ workspaceId: 1, connectionId: 1, datasetId: 1 }, { unique: true }]],
+)
+export const MetaStageEventMapping = collection(
+  'MetaStageEventMapping',
+  {
+    stage: { type: String, required: true },
+    eventName: { type: String, required: true },
+    enabled: { type: Boolean, default: false },
+  },
+  [[{ workspaceId: 1, stage: 1, eventName: 1 }, { unique: true }]],
+)
+export const LeadEvent = collection('LeadEvent', {
+  leadId: { type: String, required: true },
+  type: { type: String, required: true },
+  status: { type: String, enum: ['pending', 'sent', 'failed'], default: 'pending' },
+  eventId: { type: String, required: true, unique: true },
+  payloadHash: String,
+  attempts: { type: Number, default: 0, min: 0 },
+  error: String,
+  sentAt: Date,
+})
 export const models = [
   User,
   Workspace,
@@ -372,4 +445,11 @@ export const models = [
   Notification,
   LeadDigest,
   Invitation,
+  MetaConnection,
+  MetaPage,
+  MetaLeadForm,
+  MetaAdAccount,
+  MetaDataset,
+  MetaStageEventMapping,
+  LeadEvent,
 ]

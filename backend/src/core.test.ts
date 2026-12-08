@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import mysql from 'mysql2/promise'
 import { connectDatabase, disconnectDatabase } from './database.js'
 import { app } from './app.js'
+import { metaConfig } from './meta-config.js'
 import {
   models,
   Lead,
@@ -225,6 +226,18 @@ test(
     try {
       const first = await register('First'),
         second = await register('Second')
+      const metaStatus = await request('/integrations/meta/status', first)
+      assert.equal(metaStatus.status, metaConfig.configured ? 200 : 503)
+      assert.deepEqual(
+        await metaStatus.json(),
+        metaConfig.configured
+          ? { configured: true }
+          : { configured: false, error: 'Meta Lead Ads is not configured.' },
+      )
+      assert.equal(
+        (await request('/integrations/meta/status', { ...second, workspace: first.workspace })).status,
+        403,
+      )
       const created = await request('/leads', {
         ...first,
         method: 'POST',
@@ -235,6 +248,10 @@ test(
       assert.equal((await request('/leads/' + row._id, second)).status, 404)
       assert.equal((await request('/leads', { ...second, workspace: first.workspace })).status, 403)
       await Member.create({ workspaceId: first.workspace, userId: second.userId, role: 'agent' })
+      assert.equal(
+        (await request('/integrations/meta/status', { ...second, workspace: first.workspace })).status,
+        403,
+      )
       assert.equal(
         (await request('/leads/' + row._id, { ...second, workspace: first.workspace })).status,
         404,
