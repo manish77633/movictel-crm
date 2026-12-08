@@ -33,6 +33,19 @@ The development integration screen's legacy Facebook URLs use the shared OAuth a
 
 After building and pointing the CLI at the intended database, preview legacy Facebook credential conversion with `npm run migrate:meta-credentials -w backend -- --dry-run`. Review the counts and explicitly pass `--apply` to update eligible rows in place. The command requires the original `CREDENTIAL_KEY` and the new Meta encryption configuration. It reports counts and can safely be rerun.
 
+## Conversions API for CRM
+
+In Meta Events Manager, create a CRM dataset or convert an existing dataset to CRM, then generate its Conversions API access token. Use the Meta Instant Forms Conversion Leads integration. Workspace managers register the dataset under the selected connection. Campaign-specific bindings take precedence over the connection default. The dataset token is encrypted at rest and excluded from responses. [Meta dataset setup](https://developers.facebook.com/documentation/ads-commerce/conversions-api/conversion-leads-integration/crm-integration/2-getting-started-with-integration)
+
+- Read `GET /api/v1/meta/stage-mappings`. Update `PATCH /api/v1/meta/stage-mappings/:stage` with `eventName` and `enabled`. Defaults are `Lead` (New), `Lead_Contacted`, `Lead_Qualified`, `Lead_Converted`, and `Lead_Lost`. Follow-up is disabled by default.
+- Use `GET /api/v1/meta/connections/:connectionId/datasets` and `PUT /api/v1/meta/connections/:connectionId/datasets/:datasetId`. Send `campaignIds`, `connectionDefault`, and `accessToken` for setup or rotation.
+- Use `POST /api/v1/leads/bulk-status` with `ids` and `status` for manager bulk updates. Delivery status appears in the lead detail timeline. Managers can read `GET /api/v1/meta/conversion-events/counts` and requeue a failed or token-expired event with `POST /api/v1/meta/conversion-events/:eventId/retry`.
+- `META_TEST_EVENT_CODE` applies outside production only. Use a staging CRM dataset to validate sends.
+
+The first eligible Meta import queues an initial `Lead` event as Meta recommends. Each real stage change is captured with its original time in the same transaction as the lead write. A repeated request for the current stage creates no event. Moving from A to B and back to A records each real move. Retries reuse the original event ID.
+
+Delivery checks consent again and skips events at or before lead generation in Unix seconds or more than seven days after the recorded stage change. The 28-day guidance applies to choosing a stage for optimization. Expired dataset tokens park pending events until the affected token is rotated. [Meta payload specification](https://developers.facebook.com/documentation/ads-commerce/conversions-api/conversion-leads-integration/payload-specification) · [CRM integration guide](https://developers.facebook.com/documentation/ads-commerce/conversions-api/conversion-leads-integration)
+
 ## WhatsApp Cloud API
 
 1. For development, use the Meta test number and allowlisted test recipients. Set `META_TEST_TOKEN`, `META_TEST_WABA_ID`, and `META_TEST_PHONE_ID`. The test-number button is disabled in production.
