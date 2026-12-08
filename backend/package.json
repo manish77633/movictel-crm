@@ -6,6 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "migrate:meta-credentials": "node dist/migrate-meta-credentials.js",
     "sync:sheets": "node dist/sync-sheets.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts"

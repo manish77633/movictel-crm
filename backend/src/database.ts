@@ -425,7 +425,11 @@ class SqlCollection {
   }
 }
 
-export async function connectDatabase(models: Model<any>[], databaseUrl = env.DATABASE_URL) {
+export async function connectDatabase(
+  models: Model<any>[],
+  databaseUrl = env.DATABASE_URL,
+  initialize = true,
+) {
   if (pool) throw new Error('The database is already initialized.')
   const base = databaseUrl ? new URL(databaseUrl) : null
   if (base && base.protocol !== 'mysql:') throw new Error('DATABASE_URL must use mysql://.')
@@ -451,19 +455,21 @@ export async function connectDatabase(models: Model<any>[], databaseUrl = env.DA
     supportBigNumbers: true,
   })
   try {
-    await pool.query(
-      'CREATE TABLE IF NOT EXISTS crm_write_lock (id TINYINT PRIMARY KEY) ENGINE=InnoDB',
-    )
-    await pool.query('INSERT IGNORE INTO crm_write_lock (id) VALUES (1)')
-    await pool.query(`CREATE TABLE IF NOT EXISTS crm_unique_keys (
+    if (initialize) {
+      await pool.query(
+        'CREATE TABLE IF NOT EXISTS crm_write_lock (id TINYINT PRIMARY KEY) ENGINE=InnoDB',
+      )
+      await pool.query('INSERT IGNORE INTO crm_write_lock (id) VALUES (1)')
+      await pool.query(`CREATE TABLE IF NOT EXISTS crm_unique_keys (
       key_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
       collection_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       document_id CHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       KEY document_lookup (collection_name, document_id)
     ) ENGINE=InnoDB`)
+    }
     for (const model of models) {
       const adapter = new SqlCollection(model)
-      await adapter.init(pool)
+      if (initialize) await adapter.init(pool)
       const collection = model.collection as unknown as {
         collection: SqlCollection
         buffer: boolean
