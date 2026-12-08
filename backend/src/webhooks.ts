@@ -1,3 +1,5 @@
+import { log } from './logging.js'
+import { rateLimit } from 'express-rate-limit'
 import { Router } from 'express'
 import { z } from 'zod'
 import { production, required } from './config.js'
@@ -14,6 +16,13 @@ import { failure } from './runtime.js'
 import { providerId } from './validation.js'
 import { metaConfig } from './meta-config.js'
 export const webhooks = Router()
+const rejectedSignatureLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 600,
+  handler: (_req, res) => {
+    res.status(401).json({ error: 'Signature verification failed.' })
+  },
+})
 export async function registerEvent(
   workspaceId: string,
   provider: string,
@@ -77,7 +86,9 @@ webhooks.post('/:provider', async (req, res) => {
     !Buffer.isBuffer(req.body) ||
     !validSignature(req.body, req.header('x-hub-signature-256') || '', required('META_APP_SECRET'))
   )
-    return failure(403, 'Signature verification failed.')
+    return rejectedSignatureLimit(req, res, () => {
+      res.status(401).json({ error: 'Signature verification failed.' })
+    })
   let payload: unknown
   try {
     payload = JSON.parse(req.body.toString('utf8'))
@@ -94,35 +105,45 @@ webhooks.post('/:provider', async (req, res) => {
       ),
     })
     .parse(payload)
+  const queued: { workspaceId: string; eventKey: string; payload: object }[] = []
   for (const entry of event.entry)
     for (const change of entry.changes ?? []) {
       if (provider === 'facebook' && event.object === 'page' && change.field === 'leadgen') {
         const item = facebookEvent.safeParse(change.value)
-        if (!item.success) continue
+        if (!item.success) {
+          log.info({ reason: 'malformed_change' }, 'Ignored Meta delivery')
+          continue
+        }
         const { page_id: pageId, form_id: formId, leadgen_id: leadId } = item.data
         const page = await MetaPage.findOne({ pageId }).lean()
         if (page) {
           const metaPageId = String(page._id)
-          if (
-            page.webhookSubscribed &&
-            (await Workspace.exists({ _id: page.workspaceId, archivedAt: null })) &&
-            (await MetaLeadForm.exists({
+          const form = await MetaLeadForm.findOne({
+            workspaceId: page.workspaceId,
+            pageId: metaPageId,
+            formId,
+          }).lean()
+          const reason = !form
+            ? 'unknown_form'
+            : !page.webhookSubscribed || !form.enabled
+              ? 'disabled_form'
+              : !form.campaignConnectionId
+                ? 'unmapped_form'
+                : undefined
+          if (reason) log.info({ pageId, formId, leadId, reason }, 'Ignored Meta delivery')
+          else if (await Workspace.exists({ _id: page.workspaceId, archivedAt: null }))
+            queued.push({
               workspaceId: page.workspaceId,
-              pageId: metaPageId,
-              formId,
-              enabled: true,
-            }))
-          )
-            await registerEvent(page.workspaceId, provider, page.workspaceId + ':' + leadId, {
-              pageId,
-              formId,
-              leadId,
-              metaPageId,
+              eventKey: page.workspaceId + ':' + leadId,
+              payload: { pageId, formId, leadId, metaPageId },
             })
           continue
         }
         // TODO(Phase 5): Remove the development-only legacy Facebook form lookup.
-        if (production) continue
+        if (production) {
+          log.info({ pageId, formId, leadId, reason: 'unknown_page' }, 'Ignored Meta delivery')
+          continue
+        }
         const form = await FacebookForm.findOne({
           pageId,
           externalId: formId,
@@ -159,5 +180,16 @@ webhooks.post('/:provider', async (req, res) => {
           )
       }
     }
+  if (queued.length)
+    await WebhookEvent.bulkWrite(
+      queued.map(({ workspaceId, eventKey, payload }) => ({
+        updateOne: {
+          filter: { provider: 'facebook', eventKey },
+          update: { $setOnInsert: { status: 'pending', workspaceId, payload } },
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    )
   res.sendStatus(200)
 })

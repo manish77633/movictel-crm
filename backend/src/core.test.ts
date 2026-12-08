@@ -156,7 +156,7 @@ test('verifies webhook subscriptions and rejects invalid signatures over HTTP', 
       headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'invalid' },
       body: '{"object":"page","entry":[]}',
     })
-    assert.equal(rejected.status, 403)
+    assert.equal(rejected.status, 401)
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }

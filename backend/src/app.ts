@@ -4,7 +4,7 @@ import helmet from 'helmet'
 import { rateLimit } from 'express-rate-limit'
 import { ZodError } from 'zod'
 import { databaseHealthy } from './database.js'
-import pino from 'pino'
+import { log } from './logging.js'
 import { auth, workspaces } from './auth.js'
 import { crm } from './crm.js'
 import { conversations, rules } from './messaging.js'
@@ -20,18 +20,27 @@ import { metaConfig } from './meta-config.js'
 import { legacyFacebookCallback, metaCallback, requireMeta } from './facebook-oauth.js'
 import { metaManagement } from './meta-management.js'
 
-export const log = pino({ level: env.LOG_LEVEL || 'info' })
+export { log } from './logging.js'
 export const app = express()
 app.disable('x-powered-by')
-if (env.TRUST_PROXY === '1') app.set('trust proxy', 1)
-app.use(helmet(), rateLimit({ windowMs: 60000, limit: 300 }))
+const proxyTrust = env.TRUST_PROXY?.trim()
+if (proxyTrust && proxyTrust !== '0')
+  app.set('trust proxy', /^\d+$/.test(proxyTrust) ? Number(proxyTrust) : proxyTrust)
+app.use(
+  helmet(),
+  rateLimit({
+    windowMs: 60_000,
+    limit: 300,
+    skip: (req) => req.method === 'POST' && /^\/api\/v1\/webhooks\/facebook\/?$/i.test(req.path),
+  }),
+)
 app.get('/api/v1/health', async (_req, res) => {
   const ready = await databaseHealthy()
   res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unavailable' })
 })
-const rawWebhook = express.raw({ type: 'application/json', limit: '512kb' })
+const rawWebhook = express.raw({ type: 'application/json', limit: '512kb', inflate: false })
 app.use('/api/v1/webhooks', (req, res, next) => {
-  if (req.path === '/facebook') {
+  if (/^\/facebook\/?$/i.test(req.path)) {
     if (production || metaConfig.configured)
       return requireMeta(req, res, () => rawWebhook(req, res, () => webhooks(req, res, next)))
     return rawWebhook(req, res, () => webhooks(req, res, next))
