@@ -66,7 +66,7 @@ import {
   shortDate,
 } from './dashboard'
 import { Pipeline } from './pipeline'
-import { MetaLeadAds } from './meta-lead-ads'
+import { MetaLeadAds, metaReturnWorkspaceKey } from './meta-lead-ads'
 import { LeadFilter } from './lead-filter'
 import {
   ClientPreviewContext,
@@ -229,6 +229,24 @@ function WorkspaceContent() {
   const canEdit = !preview || previewEdit
   const demo = !preview && params.get('demo') === '1'
   const requested = params.get('view')
+  useEffect(() => {
+    if (!params.has('status') || preview || demo) return
+    try {
+      const value = sessionStorage.getItem(metaReturnWorkspaceKey)
+      if (!value) return
+      sessionStorage.removeItem(metaReturnWorkspaceKey)
+      const saved = JSON.parse(value)
+      if (
+        !/^[a-f0-9]{24}$/.test(saved.workspace) ||
+        !['Admin panel', 'Settings'].includes(saved.view)
+      )
+        return
+      const url = new URL(window.location.href)
+      url.searchParams.set('workspace', saved.workspace)
+      url.searchParams.set('view', saved.view)
+      if (url.href !== window.location.href) window.location.replace(url.href)
+    } catch {}
+  }, [params, preview, demo])
   const [requestedView, setView] = useState<View | undefined>(
     () => navigation.find(([name]) => name === requested)?.[0],
   )

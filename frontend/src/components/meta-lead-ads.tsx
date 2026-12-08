@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { api, apiRequest } from '../lib/api'
 import { Dialog } from './crm-forms'
@@ -29,8 +29,22 @@ type Dataset = {
 }
 type Mapping = { stage: string; eventName: string; enabled: boolean }
 type Failure = { _id: string; formId: string; errorClass: string }
+type ConnectionList = { configured: false } | { configured: true; rows: Connection[] }
 
 const connectionsPath = '/meta/connections'
+export const metaReturnWorkspaceKey = 'movictel-meta-return-workspace'
+
+async function loadConnections(scope: string): Promise<ConnectionList> {
+  const response = await apiRequest(connectionsPath, scope)
+  if (response.ok) return { configured: true, rows: await response.json() }
+
+  const body = await response.json().catch(() => null)
+  if (response.status === 503 && body?.configured === false) return { configured: false }
+  throw new Error(
+    typeof body?.error === 'string' ? body.error : 'Could not load Facebook connections.',
+  )
+}
+
 const oauthMessages: Record<string, string> = {
   page_in_use: 'This Facebook Page is already linked to another connection.',
   missing_scopes: 'Facebook did not grant all required permissions.',
@@ -58,7 +72,12 @@ export function MetaLeadAds({
   const cache = useQueryClient()
   const datasetOptions = useId()
   const status = useSearchParams().get('status') ?? ''
-  const connections = useApi<Connection[]>(scope, connectionsPath)
+  const connections = useQuery({
+    queryKey: ['workspace', scope, connectionsPath, ''],
+    queryFn: () => loadConnections(scope),
+    enabled: Boolean(scope),
+    retry: false,
+  })
   const oauthResult = useApi<{ missingScopes: string[] }>(
     scope,
     '/meta/oauth/result',
@@ -68,7 +87,8 @@ export function MetaLeadAds({
   const [disconnect, setDisconnect] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const connection = connections.data?.find((row) => row._id === selection) ?? connections.data?.[0]
+  const connectionRows = connections.data?.configured ? connections.data.rows : undefined
+  const connection = connectionRows?.find((row) => row._id === selection) ?? connectionRows?.[0]
   const root = connectionsPath + '/' + (connection?._id ?? '')
   const enabled = Boolean(connection)
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
@@ -98,6 +118,15 @@ export function MetaLeadAds({
     const query = clientId ? '?' + new URLSearchParams({ clientId }) : ''
     void run(async () => {
       const { url } = await api<{ url: string }>('/meta/oauth/start' + query, scope)
+      try {
+        sessionStorage.setItem(
+          metaReturnWorkspaceKey,
+          JSON.stringify({
+            workspace: scope,
+            view: manager ? 'Admin panel' : 'Settings',
+          }),
+        )
+      } catch {}
       window.location.assign(url)
     })
   }
@@ -137,7 +166,29 @@ export function MetaLeadAds({
           </button>
         </p>
       )}
-      {connections.isSuccess && (
+      {connections.data?.configured === false && (
+        <>
+          <p role="status">
+            {manager
+              ? 'Meta setup is required. Configure the Meta app and OAuth callback on the CRM backend, then restart the API.'
+              : 'Meta setup is required. Ask your CRM administrator to configure the Meta integration.'}
+          </p>
+          <div className="toolbar">
+            <button type="button" className="button primary" disabled>
+              Connect Facebook
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={connections.isFetching}
+              onClick={() => void connections.refetch()}
+            >
+              Check configuration
+            </button>
+          </div>
+        </>
+      )}
+      {connectionRows && (
         <div className="toolbar">
           <button className="button primary" disabled={busy} onClick={() => connect()}>
             Connect Facebook
@@ -152,7 +203,7 @@ export function MetaLeadAds({
                   value={connection._id}
                   onChange={(event) => setSelection(event.target.value)}
                 >
-                  {connections.data.map((row) => (
+                  {connectionRows.map((row) => (
                     <option value={row._id} key={row._id}>
                       Facebook account {row.fbUserId}
                     </option>
