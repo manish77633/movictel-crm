@@ -25,7 +25,7 @@ test(
       NODE_ENV: 'production',
     })
     const { app, log } = await import('./app.js')
-    const { processEvent } = await import('./incoming.js')
+    const { drainMetaEvents, processEvent } = await import('./incoming.js')
     const streamKey = pino.symbols.streamSym
     const logger = log as unknown as Record<symbol, { write: (line: string) => void }>
     const originalStream = logger[streamKey]
@@ -51,11 +51,14 @@ test(
       WebhookEvent,
       Notification,
       Lead,
+      Note,
       FacebookPage,
       FacebookForm,
     } = await import('./models.js')
     const { accessToken } = await import('./runtime.js')
     const { encodeMetaState, decodeMetaState, requiredScopes } = await import('./facebook-oauth.js')
+    const { syncDueMetaForms } = await import('./meta-poll.js')
+    const { processMetaDelivery } = await import('./meta-intake.js')
     const { checkDueMetaTokens } = await import('./meta-health.js')
     const { migrateMetaCredentials, readFacebookCredential } = await import('./meta-credentials.js')
     const { seal } = await import('./security.js')
@@ -128,13 +131,22 @@ test(
       )
       const clientA = await account('a@example.test', 'client', workspace, [campaign])
       const clientB = await account('b@example.test', 'client')
-      await account('teammate@example.test', 'client', workspace, undefined, clientA.memberId)
+      const teammate = await account(
+        'teammate@example.test',
+        'client',
+        workspace,
+        undefined,
+        clientA.memberId,
+      )
       const foreign = await account('foreign@example.test', 'owner', foreignWorkspace)
       const graphCalls: { path: string; method: string; body: unknown }[] = []
       let scopes = requiredScopes.slice(1)
       let health = { is_valid: true, expires_at: Math.floor(Date.now() / 1000) + 30 * 86_400 }
       let failSubscribe = false
       let adAccountAttempts = 0
+      let pollMode: 'off' | 'overlap' | 'failed' = 'off'
+      let refreshed = false
+      const pollQueries: URLSearchParams[] = []
       const short = 'synthetic-short-token'
       const long = 'synthetic-long-token'
       const pageToken = 'synthetic-page-token'
@@ -211,9 +223,36 @@ test(
           assert.equal(url.searchParams.get('input_token'), long)
           return json({ data: { ...health, user_id: '456', app_id: '123' } })
         }
-        if (path === '20/leads') return json({ data: [{ id: '101' }] })
+        if (path === '20/leads') {
+          if (pollMode === 'off') return json({ data: [{ id: '101' }] })
+          pollQueries.push(url.searchParams)
+          if (pollMode === 'failed') return json({ data: [{ id: '105' }] })
+          return url.searchParams.has('after')
+            ? json({ data: [{ id: '101' }] })
+            : json({
+                data: [{ id: '100' }],
+                paging: { next: 'https://example.invalid', cursors: { after: 'next' } },
+              })
+        }
+        if (path === '104')
+          return Response.json({ error: { code: 190, message: pageToken } }, { status: 400 })
+        if (path === '105') return json({ field_data: [{ name: 'invalid response' }] })
         if (path === '100' || path === '101')
-          return json({ field_data: [{ name: 'full_name', values: ['Synthetic lead'] }] })
+          return json({
+            id: path,
+            form_id: '20',
+            campaign_name: 'Provider campaign',
+            ad_id: path === '101' ? null : '40',
+            adset_name: 'Provider ad set',
+            platform: 'fb',
+            field_data: [
+              {
+                name: 'full_name',
+                values: [refreshed ? 'Provider changed name' : 'Synthetic lead'],
+              },
+              { name: 'custom_question', values: [refreshed ? 'Latest answer' : 'First answer'] },
+            ],
+          })
         if (path === '10/subscribed_apps' && failSubscribe)
           return Response.json({ error: { code: 10, message: pageToken } }, { status: 403 })
         if (path === 'me/permissions' && method === 'DELETE')
@@ -485,6 +524,155 @@ test(
           'unknown',
         )
       })
+      async function deliver(leadId: string, formId = '20', pageId = '10') {
+        const body = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              changes: [
+                {
+                  field: 'leadgen',
+                  value: { leadgen_id: leadId, form_id: formId, page_id: pageId },
+                },
+              ],
+            },
+          ],
+        })
+        const signature =
+          'sha256=' + createHmac('sha256', process.env.META_APP_SECRET!).update(body).digest('hex')
+        return inspectResponse(
+          await http(origin + '/webhooks/facebook', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
+            body,
+          }),
+          'POST',
+          '/webhooks/facebook',
+        )
+      }
+      await t.test(
+        'Unknown, disabled and unmapped Meta forms acknowledge delivery without intake',
+        async () => {
+          for (const [leadId, formId] of [
+            ['106', '999'],
+            ['107', '21'],
+          ])
+            assert.equal((await deliver(leadId, formId)).status, 200)
+          assert.equal((await deliver('109', '20', '999')).status, 200)
+          await MetaLeadForm.updateOne({ _id: second._id }, { enabled: true })
+          assert.equal((await deliver('108', '21')).status, 200)
+          await MetaLeadForm.updateOne({ _id: second._id }, { enabled: false })
+          for (const leadId of ['106', '107', '108', '109'])
+            assert.equal(
+              await WebhookEvent.exists({
+                workspaceId: workspace,
+                eventKey: workspace + ':' + leadId,
+              }),
+              null,
+            )
+          for (const reason of ['unknown_page', 'unknown_form', 'disabled_form', 'unmapped_form'])
+            assert.ok(logs.some((line) => line.includes(reason)))
+        },
+      )
+
+      await t.test(
+        'Webhook replay and paginated leased polling preserve CRM edits and dedupe alerts',
+        async () => {
+          assert.equal((await deliver('100')).status, 200)
+          await drainMetaEvents()
+          assert.equal(
+            await WebhookEvent.countDocuments({
+              workspaceId: workspace,
+              eventKey: workspace + ':100',
+            }),
+            1,
+          )
+          await Lead.updateOne(
+            { _id: imported!._id },
+            { name: 'CRM edit', email: 'edit@example.test', status: 'Contacted' },
+          )
+          assert.equal(imported?.assignedTo, teammate.userId)
+          await Note.create({
+            workspaceId: workspace,
+            leadId: String(imported?._id),
+            authorId: clientA.userId,
+            text: 'CRM note',
+          })
+          await Lead.updateOne({ _id: imported!._id }, { assignedTo: clientA.userId })
+          const notifications = await Notification.find({ leadId: String(imported?._id) })
+            .select('userId')
+            .lean()
+          assert.deepEqual(
+            notifications.map(({ userId }) => userId).sort(),
+            [clientA.userId, teammate.userId].sort(),
+          )
+          pollMode = 'overlap'
+          refreshed = true
+          const now = new Date()
+          await Promise.all([
+            syncDueMetaForms(() => assert.fail('Poll failed'), now),
+            syncDueMetaForms(() => assert.fail('Poll failed'), now),
+          ])
+          assert.equal(pollQueries.length, 2)
+          assert.equal(pollQueries[1].get('after'), 'next')
+          assert.ok(pollQueries[0].get('filtering')?.includes('time_created'))
+          assert.equal(
+            (await MetaLeadForm.findById(form._id))?.lastPolledAt?.getTime(),
+            now.getTime(),
+          )
+          const updated = await Lead.findById(imported!._id)
+          assert.equal(updated?.name, 'CRM edit')
+          assert.equal(updated?.email, 'edit@example.test')
+          assert.equal(updated?.status, 'Contacted')
+          assert.equal(updated?.assignedTo, clientA.userId)
+          assert.ok(
+            await Note.exists({
+              workspaceId: workspace,
+              leadId: String(imported?._id),
+              text: 'CRM note',
+            }),
+          )
+          assert.ok(JSON.stringify(updated?.sheetFields).includes('Latest answer'))
+          assert.ok(JSON.stringify(updated?.sheetFields).includes('Provider ad set'))
+          assert.equal(await Lead.countDocuments({ workspaceId: workspace, metaLeadId: '100' }), 1)
+          assert.equal(await Notification.countDocuments({ leadId: String(imported?._id) }), 2)
+        },
+      )
+
+      await t.test(
+        'Poll failures preserve the watermark and retry malformed lead fetches with backoff',
+        async () => {
+          const watermark = (await MetaLeadForm.findById(form._id))?.lastPolledAt
+          await MetaLeadForm.updateOne({ _id: form._id }, { nextPollAt: new Date(0) })
+          pollMode = 'failed'
+          const errors: string[] = []
+          await syncDueMetaForms((id) => errors.push(id))
+          assert.deepEqual(errors, [form._id])
+          assert.deepEqual((await MetaLeadForm.findById(form._id))?.lastPolledAt, watermark)
+          const event = await WebhookEvent.findOne({
+            workspaceId: workspace,
+            'payload.leadId': '105',
+          })
+          assert.ok(event)
+          const id = String(event._id)
+          let now = new Date()
+          for (let attempt = 1; attempt <= 5; attempt++) {
+            await processMetaDelivery(id, now)
+            const row = await WebhookEvent.findById(id)
+            assert.equal(row?.attempts, attempt)
+            if (attempt < 5) {
+              assert.ok(row?.nextAttemptAt && row.nextAttemptAt > now)
+              await processMetaDelivery(id, now)
+              assert.equal((await WebhookEvent.findById(id))?.attempts, attempt)
+              now = row.nextAttemptAt
+            } else {
+              assert.equal(row?.status, 'failed')
+              assert.equal(row?.errorClass, 'malformed_provider_response')
+            }
+          }
+        },
+      )
+
       await t.test('Token health transitions notify only the workspace owners once', async () => {
         const expectHealth = async (value: string) => {
           await MetaConnection.updateOne({ _id: connection }, { nextHealthCheckAt: new Date(0) })
@@ -496,13 +684,33 @@ test(
         await expectHealth('expiring')
         health = { ...health, is_valid: false }
         await expectHealth('invalid')
-        const notifications = await Notification.find({}).select('userId workspaceId').lean()
+        const notifications = await Notification.find({ leadId: null })
+          .select('userId workspaceId')
+          .lean()
         assert.deepEqual(
           notifications.map(({ userId }) => userId).sort(),
           [owner.userId, coOwner.userId].sort(),
         )
         assert.ok(notifications.every((item) => item.workspaceId === workspace))
       })
+      await t.test(
+        'Expired Page credentials mark the connection for reconnect and expose scoped retry',
+        async () => {
+          await MetaConnection.updateOne({ _id: connection }, { health: 'valid', status: 'active' })
+          assert.equal((await deliver('104')).status, 200)
+          await drainMetaEvents()
+          assert.equal((await MetaConnection.findById(connection))?.health, 'invalid')
+          const failures = await (await request(root + '/failures', clientA)).json()
+          const expired = failures.find((item: { leadgenId: string }) => item.leadgenId === '104')
+          assert.equal(expired?.errorClass, 'token_expired')
+          assert.equal(expired?.attempts, 1)
+          assert.equal((await request(root + '/failures', clientB)).status, 404)
+          const retry = root + '/failures/' + expired._id + '/retry'
+          assert.equal((await request(retry, clientB, 'POST')).status, 404)
+          assert.equal((await request(retry, clientA, 'POST')).status, 202)
+          assert.equal((await WebhookEvent.findById(expired._id))?.status, 'pending')
+        },
+      )
       const disconnected = await request(root, clientA, 'DELETE')
       assert.equal(disconnected.status, 200)
       assert.deepEqual(await disconnected.json(), { ok: true, cleanupPending: true })
@@ -633,6 +841,8 @@ test(
             'PATCH /meta/connections/:id/forms/:id',
             'POST /meta/connections/:id/sync',
             'DELETE /meta/connections/:id',
+            'GET /meta/connections/:id/failures',
+            'POST /meta/connections/:id/failures/:id/retry',
             'GET /webhooks/facebook',
             'POST /webhooks/facebook',
           ])
