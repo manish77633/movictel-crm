@@ -164,7 +164,7 @@ test('verifies webhook subscriptions and rejects invalid signatures over HTTP', 
 test(
   'registration, sessions, lead isolation, duplicate IDs and automation cancellation',
   { skip: !process.env.TEST_MYSQL_URL },
-  async () => {
+  async (t) => {
     const dbName = 'relay_test_' + Date.now()
     process.env.ACCESS_SECRET = 'synthetic-test-secret-only'
     process.env.LOCAL_SKIP_EMAIL = 'true'
@@ -1523,6 +1523,97 @@ test(
       assert.ok(statusEvent)
       await processEvent(String(statusEvent._id))
       assert.equal((await Message.findById(sent._id))?.status, 'read')
+
+      await t.test('Legacy Meta integration responses omit provider credentials', async () => {
+        process.env.META_APP_ID ||= '123'
+        const facebook = await FacebookPage.findOne({ workspaceId: first.workspace }).select(
+          '+credential',
+        )
+        const whatsapp = await Integration.findOne({
+          workspaceId: first.workspace,
+          provider: 'whatsapp',
+        }).select('+credential')
+        assert.ok(facebook?.credential && whatsapp?.credential)
+        const secrets = [
+          facebook.credential,
+          whatsapp.credential,
+          'synthetic-provider-token',
+          'synthetic-whatsapp-token',
+          'synthetic-legacy-oauth-token',
+          process.env.META_APP_SECRET!,
+        ]
+        const http = globalThis.fetch
+        globalThis.fetch = async (input) => {
+          const target = new URL(String(input))
+          assert.equal(target.origin, 'https://graph.facebook.com')
+          if (target.pathname.endsWith('/leadgen_forms'))
+            return Response.json({ data: [{ id: '400', name: 'Test form' }] })
+          if (target.pathname.endsWith('/oauth/access_token'))
+            return Response.json({ access_token: 'synthetic-legacy-oauth-token' })
+          if (target.pathname.endsWith('/phone_numbers'))
+            return Response.json({ data: [{ id: '600', display_phone_number: '+12025550100' }] })
+          if (target.pathname.endsWith('/subscribed_apps')) return Response.json({ success: true })
+          throw new Error('Unexpected Graph request')
+        }
+        async function check(path: string, method = 'GET', body?: object) {
+          const response = await http(origin + path, {
+            method,
+            redirect: 'manual',
+            headers: {
+              cookie: first.cookies,
+              'x-workspace-id': first.workspace,
+              ...(body && { 'content-type': 'application/json' }),
+            },
+            body: body && JSON.stringify(body),
+          })
+          const wire = (await response.text()) + JSON.stringify([...response.headers])
+          for (const secret of secrets)
+            assert.ok(!wire.includes(secret), 'Legacy response contains a credential')
+          assert.doesNotMatch(
+            wire,
+            /\b(?:credential|access_token|client_secret|encryptedUserToken|encryptedPageToken)\b/i,
+          )
+          return response.status
+        }
+        try {
+          for (const path of [
+            '/integrations',
+            '/integrations/logs',
+            '/integrations/facebook/status',
+            '/integrations/whatsapp/status',
+            '/integrations/facebook/pages',
+            '/integrations/facebook/forms?pageId=300',
+          ])
+            assert.equal(await check(path), 200, path)
+          const legacyCallback = await check('/meta/facebook/callback?state=invalid')
+          assert.equal(legacyCallback, metaConfig.configured ? 302 : 503)
+          const legacyConnect = await check('/integrations/facebook/connect', 'POST')
+          assert.equal(
+            legacyConnect,
+            metaConfig.configured && process.env.PUBLIC_API_ORIGIN ? 200 : 503,
+          )
+          assert.equal(
+            await check('/integrations/facebook/forms', 'POST', {
+              pageId: '300',
+              formIds: ['400'],
+            }),
+            200,
+          )
+          assert.equal(await check('/integrations/facebook/sync', 'POST'), 202)
+          assert.equal(
+            await check('/integrations/whatsapp/connect', 'POST', {
+              code: 'synthetic-code',
+              accountId: '500',
+              phoneId: '600',
+            }),
+            200,
+          )
+          assert.equal(await check('/integrations/facebook/disconnect', 'POST'), 200)
+          assert.equal(await check('/integrations/whatsapp/disconnect', 'POST'), 200)
+        } finally {
+          globalThis.fetch = http
+        }
+      })
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await disconnectDatabase()

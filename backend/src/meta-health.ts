@@ -77,20 +77,19 @@ export async function checkDueMetaTokens(onFailure: () => void, now = new Date()
             { session },
           )
           if (health === 'valid' || row.health === 'expiring' || row.health === 'invalid') return
-          const owner = await Member.findOne({ workspaceId, role: 'owner' })
-            .sort('_id')
-            .session(session)
-            .lean()
-          if (owner?.userId)
-            await Notification.create(
-              [
-                {
-                  workspaceId,
-                  userId: owner.userId,
-                  text: 'Reconnect Facebook Lead Ads to keep receiving leads.',
-                  read: false,
-                },
-              ],
+          const owners = await Member.distinct('userId', {
+            workspaceId,
+            role: 'owner',
+            userId: { $type: 'string' },
+          }).session(session)
+          if (owners.length)
+            await Notification.insertMany(
+              owners.map((userId) => ({
+                workspaceId,
+                userId,
+                text: 'Reconnect Facebook Lead Ads to keep receiving leads.',
+                read: false,
+              })),
               { session },
             )
         })

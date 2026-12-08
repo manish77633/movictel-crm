@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import mysql from 'mysql2/promise'
+import mysql, { type RowDataPacket } from 'mysql2/promise'
 import pino from 'pino'
 
 test(
   'Meta OAuth, management, signed delivery, token health and migration',
   { skip: !process.env.TEST_MYSQL_URL },
-  async () => {
+  async (t) => {
     const redirect = 'http://localhost:3000/meta'
     Object.assign(process.env, {
       ACCESS_SECRET: 'meta-flow-test-only',
@@ -35,7 +35,8 @@ test(
         logs.push(line)
       },
     }
-    const { connectDatabase, disconnectDatabase } = await import('./database.js')
+    const { connectDatabase, disconnectDatabase, pruneExpiredRecords } =
+      await import('./database.js')
     const {
       models,
       User,
@@ -51,6 +52,7 @@ test(
       Notification,
       Lead,
       FacebookPage,
+      FacebookForm,
     } = await import('./models.js')
     const { accessToken } = await import('./runtime.js')
     const { encodeMetaState, decodeMetaState, requiredScopes } = await import('./facebook-oauth.js')
@@ -79,9 +81,16 @@ test(
         role: string,
         workspaceId = workspace,
         campaignSheetIds?: string[],
+        clientTeamOwnerId?: string,
       ) {
         const userId = String((await User.create({ email, verified: true }))._id)
-        const member = await Member.create({ workspaceId, userId, role, campaignSheetIds })
+        const member = await Member.create({
+          workspaceId,
+          userId,
+          role,
+          campaignSheetIds,
+          clientTeamOwnerId,
+        })
         const session = await Session.create({
           userId,
           digest: email,
@@ -95,6 +104,8 @@ test(
         }
       }
       const owner = await account('admin@example.test', 'owner')
+      const coOwner = await account('coowner@example.test', 'owner')
+      await account('workspace-admin@example.test', 'admin')
       const campaign = String(
         (
           await SheetConnection.create({
@@ -117,6 +128,7 @@ test(
       )
       const clientA = await account('a@example.test', 'client', workspace, [campaign])
       const clientB = await account('b@example.test', 'client')
+      await account('teammate@example.test', 'client', workspace, undefined, clientA.memberId)
       const foreign = await account('foreign@example.test', 'owner', foreignWorkspace)
       const graphCalls: { path: string; method: string; body: unknown }[] = []
       let scopes = requiredScopes.slice(1)
@@ -126,6 +138,39 @@ test(
       const short = 'synthetic-short-token'
       const long = 'synthetic-long-token'
       const pageToken = 'synthetic-page-token'
+      const secrets = new Set([
+        short,
+        long,
+        pageToken,
+        process.env.META_APP_SECRET!,
+        process.env.META_WEBHOOK_VERIFY_TOKEN!,
+        process.env.TOKEN_ENCRYPTION_KEY!,
+        process.env.CREDENTIAL_KEY!,
+      ])
+      const checkedResponses = new Map<string, string[]>()
+      function assertNoCredentials(wire: string) {
+        for (const secret of secrets)
+          assert.ok(!wire.includes(secret), 'Credential value in response or log')
+        assert.doesNotMatch(
+          wire,
+          /\b(?:access_token|fb_exchange_token|input_token|client_secret|encryptedUserToken|encryptedPageToken|credential)\b/i,
+        )
+        assert.doesNotMatch(
+          wire,
+          /\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}\b/,
+        )
+        assert.doesNotMatch(wire, /\bEAA[A-Za-z0-9_-]{24,}\b/)
+      }
+      async function inspectResponse(response: Response, method: string, path: string) {
+        const wire = JSON.stringify({
+          body: await response.clone().text(),
+          headers: [...response.headers],
+        })
+        assertNoCredentials(wire)
+        const route = method + ' ' + path.split('?')[0].replace(/\b[a-f0-9]{24}\b/g, ':id')
+        checkedResponses.set(route, [...(checkedResponses.get(route) ?? []), wire])
+        return response
+      }
       globalThis.fetch = async (input, init) => {
         const url = new URL(String(input))
         assert.equal(url.origin, 'https://graph.facebook.com')
@@ -188,10 +233,7 @@ test(
           },
           body: body && JSON.stringify(body),
         })
-        const wire = (await response.clone().text()) + JSON.stringify([...response.headers])
-        for (const token of [short, long, pageToken, 'synthetic-app-secret'])
-          assert.ok(!wire.includes(token))
-        return response
+        return inspectResponse(response, method, path)
       }
       async function start(account: typeof owner, clientId?: string) {
         const result = await request(
@@ -248,60 +290,120 @@ test(
       )
       assert.ok(canonical?.encryptedUserToken?.startsWith('v1.'))
       assert.equal(metaConfig.tokenCipher.decrypt(canonical!.encryptedUserToken!), long)
+      secrets.add(canonical!.encryptedUserToken!)
       const [{ _id: connection }] = await (await request('/meta/connections', clientA)).json()
       const root = '/meta/connections/' + connection
-      assert.deepEqual(await (await request('/meta/connections', clientB)).json(), [])
-      assert.deepEqual(await (await request('/meta/connections', foreign)).json(), [])
-      for (const account of [clientB, foreign]) {
-        for (const path of ['/pages', '/forms', '/ad-accounts'])
-          assert.equal((await request(root + path, account)).status, 404)
-        assert.equal((await request(root, account, 'DELETE')).status, 404)
-      }
+      await t.test(
+        'Connection and asset lists and disconnect isolate clients and workspaces',
+        async () => {
+          for (const account of [clientB, foreign]) {
+            assert.deepEqual(await (await request('/meta/connections', account)).json(), [])
+            for (const path of ['/pages', '/forms', '/ad-accounts'])
+              assert.equal((await request(root + path, account)).status, 404)
+            assert.equal((await request(root, account, 'DELETE')).status, 404)
+          }
+          assert.ok(await MetaConnection.exists({ _id: connection }))
+        },
+      )
       const [page] = await (await request(root + '/pages', clientA)).json()
       const [form, second] = await (await request(root + '/forms', clientA)).json()
+      const encryptedPage = await MetaPage.findById(page._id).select('+encryptedPageToken').lean()
+      assert.ok(encryptedPage?.encryptedPageToken)
+      secrets.add(encryptedPage.encryptedPageToken)
+      await t.test(
+        'Page and form enable and disable reject stolen connection and asset IDs',
+        async () => {
+          const b = await MetaConnection.create({
+            workspaceId: workspace,
+            clientId: clientB.memberId,
+            fbUserId: '789',
+            encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+            createdBy: clientB.userId,
+          })
+          const callsBefore = graphCalls.length
+          for (const [account, path] of [
+            [clientB, root],
+            [foreign, root],
+            [clientB, '/meta/connections/' + b._id],
+          ] as const) {
+            for (const enabled of [true, false]) {
+              assert.equal(
+                (await request(path + '/pages/' + page._id, account, 'PATCH', { enabled })).status,
+                404,
+              )
+              assert.equal(
+                (await request(path + '/forms/' + form._id, account, 'PATCH', { enabled })).status,
+                404,
+              )
+            }
+          }
+          assert.equal(graphCalls.length, callsBefore)
+          assert.equal((await MetaPage.findById(page._id))?.webhookSubscribed, false)
+          assert.equal((await MetaLeadForm.findById(form._id))?.enabled, false)
+          await MetaConnection.deleteOne({ _id: b._id })
+        },
+      )
+      await t.test(
+        'Duplicate Page OAuth returns a status-only conflict without tenant identifiers',
+        async () => {
+          const foreignState = await start(foreign)
+          const response = await request(
+            '/meta/oauth/callback?code=synthetic-code&state=' + encodeURIComponent(foreignState),
+            foreign,
+          )
+          assert.equal(response.status, 302)
+          assert.equal(response.headers.get('location'), redirect + '?status=page_in_use')
+          const wire = (await response.text()) + JSON.stringify([...response.headers])
+          for (const name of [
+            workspace,
+            clientA.memberId,
+            connection,
+            'CRM workspace',
+            'a@example.test',
+          ])
+            assert.ok(!wire.includes(name))
+          assert.equal(await MetaConnection.countDocuments({ workspaceId: foreignWorkspace }), 0)
+        },
+      )
       assert.equal(second.formId, '21')
       assert.equal(
         (await (await request(root + '/ad-accounts', clientA)).json())[0].adAccountId,
         'act_30',
       )
-      assert.equal(
-        (
-          await request(root + '/forms/' + form._id, clientB, 'PATCH', {
-            campaignConnectionId: campaign,
+      await t.test(
+        'Form mapping rejects a foreign tenant and either kind of unauthorized campaign',
+        async () => {
+          for (const account of [clientB, foreign]) {
+            const rejected = await request(root + '/forms/' + form._id, account, 'PATCH', {
+              campaignConnectionId: campaign,
+            })
+            assert.equal(rejected.status, 404)
+            assert.deepEqual(await rejected.json(), { error: 'Connection not found.' })
+          }
+          const foreignCampaign = await SheetConnection.create({
+            workspaceId: foreignWorkspace,
+            spreadsheetId: 'test',
+            sheetId: 3,
+            campaignName: 'Foreign',
           })
-        ).status,
-        404,
-      )
-      assert.equal(
-        (
-          await request(root + '/forms/' + form._id, clientA, 'PATCH', {
-            campaignConnectionId: restrictedCampaign,
-          })
-        ).status,
-        404,
-      )
-      const foreignCampaign = await SheetConnection.create({
-        workspaceId: foreignWorkspace,
-        spreadsheetId: 'test',
-        sheetId: 3,
-        campaignName: 'Foreign',
-      })
-      assert.equal(
-        (
-          await request(root + '/forms/' + form._id, owner, 'PATCH', {
-            campaignConnectionId: String(foreignCampaign._id),
-          })
-        ).status,
-        404,
-      )
-      assert.equal(
-        (
-          await request(root + '/forms/' + form._id, clientA, 'PATCH', {
+          for (const [account, campaignId] of [
+            [clientA, restrictedCampaign],
+            [owner, String(foreignCampaign._id)],
+          ] as const) {
+            const rejected = await request(root + '/forms/' + form._id, account, 'PATCH', {
+              campaignConnectionId: campaignId,
+            })
+            assert.equal(rejected.status, 404)
+            assert.deepEqual(await rejected.json(), { error: 'Campaign not found.' })
+            assert.equal((await MetaLeadForm.findById(form._id))?.campaignConnectionId, undefined)
+          }
+          const allowed = await request(root + '/forms/' + form._id, clientA, 'PATCH', {
             enabled: true,
             campaignConnectionId: campaign,
           })
-        ).status,
-        200,
+          assert.equal(allowed.status, 200)
+          assert.equal((await MetaLeadForm.findById(form._id))?.campaignConnectionId, campaign)
+        },
       )
       failSubscribe = true
       assert.equal(
@@ -339,16 +441,18 @@ test(
       const signature =
         'sha256=' +
         createHmac('sha256', process.env.META_APP_SECRET!).update(webhookBody).digest('hex')
-      assert.equal(
-        (
-          await http(origin + '/webhooks/facebook', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
-            body: webhookBody,
-          })
-        ).status,
-        200,
+      const verification = await request(
+        '/webhooks/facebook?hub.mode=subscribe&hub.challenge=123&hub.verify_token=' +
+          encodeURIComponent(process.env.META_WEBHOOK_VERIFY_TOKEN!),
+        owner,
       )
+      assert.equal(await verification.text(), '123')
+      const delivery = await http(origin + '/webhooks/facebook', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
+        body: webhookBody,
+      })
+      assert.equal((await inspectResponse(delivery, 'POST', '/webhooks/facebook')).status, 200)
       const event = await WebhookEvent.findOne({
         workspaceId: workspace,
         eventKey: workspace + ':100',
@@ -360,38 +464,45 @@ test(
       assert.equal(imported?.metaClientId, clientA.memberId)
       assert.equal((await request('/leads/' + imported?._id, clientB)).status, 404)
 
-      assert.equal((await request(root + '/sync', clientB, 'POST')).status, 404)
-      assert.equal((await request(root + '/sync', clientA, 'POST')).status, 202)
-      const syncEvent = await WebhookEvent.findOne({
-        workspaceId: workspace,
-        provider: 'facebook-sync',
+      await t.test('Historical sync rejects other tenants before queuing an import', async () => {
+        for (const account of [clientB, foreign])
+          assert.equal((await request(root + '/sync', account, 'POST')).status, 404)
+        assert.equal(await WebhookEvent.countDocuments({ provider: 'facebook-sync' }), 0)
+        assert.equal((await request(root + '/sync', clientA, 'POST')).status, 202)
+        const syncEvent = await WebhookEvent.findOne({
+          workspaceId: workspace,
+          provider: 'facebook-sync',
+        })
+        await processEvent(String(syncEvent?._id))
+        const historicalEvent = await WebhookEvent.findOne({
+          workspaceId: workspace,
+          eventKey: workspace + ':101',
+        })
+        assert.ok(historicalEvent)
+        await processEvent(String(historicalEvent._id))
+        assert.equal(
+          (await Lead.findOne({ workspaceId: workspace, metaLeadId: '101' }))?.consent,
+          'unknown',
+        )
       })
-      await processEvent(String(syncEvent?._id))
-      const historicalEvent = await WebhookEvent.findOne({
-        workspaceId: workspace,
-        eventKey: workspace + ':101',
+      await t.test('Token health transitions notify only the workspace owners once', async () => {
+        const expectHealth = async (value: string) => {
+          await MetaConnection.updateOne({ _id: connection }, { nextHealthCheckAt: new Date(0) })
+          await checkDueMetaTokens(() => assert.fail('Health check failed'))
+          assert.equal((await MetaConnection.findById(connection))?.health, value)
+        }
+        await expectHealth('valid')
+        health.expires_at = Math.floor(Date.now() / 1000) + 2 * 86_400
+        await expectHealth('expiring')
+        health = { ...health, is_valid: false }
+        await expectHealth('invalid')
+        const notifications = await Notification.find({}).select('userId workspaceId').lean()
+        assert.deepEqual(
+          notifications.map(({ userId }) => userId).sort(),
+          [owner.userId, coOwner.userId].sort(),
+        )
+        assert.ok(notifications.every((item) => item.workspaceId === workspace))
       })
-      assert.ok(historicalEvent)
-      await processEvent(String(historicalEvent._id))
-      assert.equal(
-        (await Lead.findOne({ workspaceId: workspace, metaLeadId: '101' }))?.consent,
-        'unknown',
-      )
-
-      const expectHealth = async (value: string) => {
-        await MetaConnection.updateOne({ _id: connection }, { nextHealthCheckAt: new Date(0) })
-        await checkDueMetaTokens(() => assert.fail('Health check failed'))
-        assert.equal((await MetaConnection.findById(connection))?.health, value)
-      }
-      await expectHealth('valid')
-      health.expires_at = Math.floor(Date.now() / 1000) + 2 * 86_400
-      await expectHealth('expiring')
-      health = { ...health, is_valid: false }
-      await expectHealth('invalid')
-      assert.equal(
-        await Notification.countDocuments({ workspaceId: workspace, userId: owner.userId }),
-        1,
-      )
       const disconnected = await request(root, clientA, 'DELETE')
       assert.equal(disconnected.status, 200)
       assert.deepEqual(await disconnected.json(), { ok: true, cleanupPending: true })
@@ -403,6 +514,7 @@ test(
         assert.ok(graphCalls.some((call) => call.path === path && call.method === 'DELETE'))
 
       const credential = seal(pageToken)
+      secrets.add(credential)
       const legacy = await FacebookPage.create({
         workspaceId: workspace,
         externalId: '99',
@@ -427,11 +539,163 @@ test(
       const migrated = (await FacebookPage.findById(legacy._id).select('+credential'))?.credential
       assert.ok(migrated?.startsWith('v1.'))
       assert.equal(readFacebookCredential(migrated!), pageToken)
+      secrets.add(migrated!)
       assert.deepEqual(await migrateMetaCredentials(true), {
         eligible: 0,
         migrated: 0,
         skipped: 1,
         failed: 0,
+      })
+
+      await t.test('Legacy Meta and WhatsApp routes are gated in production', async () => {
+        for (const [method, path] of [
+          ['GET', '/meta/facebook/callback'],
+          ['GET', '/integrations'],
+          ['GET', '/integrations/logs'],
+          ['GET', '/integrations/facebook/status'],
+          ['GET', '/integrations/whatsapp/status'],
+          ['POST', '/integrations/facebook/connect'],
+          ['GET', '/integrations/facebook/pages'],
+          ['GET', '/integrations/facebook/forms'],
+          ['POST', '/integrations/facebook/forms'],
+          ['POST', '/integrations/facebook/sync'],
+          ['POST', '/integrations/facebook/disconnect'],
+          ['POST', '/integrations/whatsapp/connect'],
+          ['POST', '/integrations/whatsapp/disconnect'],
+          ['GET', '/webhooks/whatsapp'],
+          ['POST', '/webhooks/whatsapp'],
+          ['GET', '/conversations'],
+          ['POST', '/conversations'],
+          ['GET', '/conversations/' + connection],
+          ['PATCH', '/conversations/' + connection],
+          ['GET', '/conversations/' + connection + '/messages'],
+          ['POST', '/conversations/' + connection + '/messages'],
+          ['GET', '/conversations/' + connection + '/media/1'],
+          ['GET', '/templates'],
+          ['POST', '/templates'],
+          ['PATCH', '/templates/' + connection],
+          ['POST', '/templates/' + connection + '/submit'],
+          ['POST', '/templates/sync'],
+          ['GET', '/automations'],
+          ['POST', '/automations'],
+          ['PATCH', '/automations/' + connection],
+          ['DELETE', '/automations/' + connection],
+          ['GET', '/automations/' + connection + '/executions'],
+        ]) {
+          assert.equal((await request(path, owner, method)).status, 404, method + ' ' + path)
+        }
+
+        await FacebookForm.create({
+          workspaceId: workspace,
+          pageId: '99',
+          externalId: '90',
+          selected: true,
+        })
+        const legacyBody = JSON.stringify({
+          object: 'page',
+          entry: [
+            {
+              changes: [
+                { field: 'leadgen', value: { page_id: '99', form_id: '90', leadgen_id: '102' } },
+              ],
+            },
+          ],
+        })
+        const legacySignature =
+          'sha256=' +
+          createHmac('sha256', process.env.META_APP_SECRET!).update(legacyBody).digest('hex')
+        const response = await http(origin + '/webhooks/facebook', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-hub-signature-256': legacySignature },
+          body: legacyBody,
+        })
+        assert.equal((await inspectResponse(response, 'POST', '/webhooks/facebook')).status, 200)
+        assert.equal(
+          await WebhookEvent.exists({ workspaceId: workspace, eventKey: workspace + ':102' }),
+          null,
+        )
+      })
+
+      await t.test(
+        'All production Meta endpoint headers, bodies and captured Pino logs omit credentials',
+        async () => {
+          assert.equal((await request('/integrations/meta/status', owner)).status, 200)
+          for (const route of [
+            'GET /integrations/meta/status',
+            'GET /meta/oauth/start',
+            'GET /meta/oauth/callback',
+            'GET /meta/oauth/result',
+            'GET /meta/connections',
+            'GET /meta/connections/:id/pages',
+            'GET /meta/connections/:id/forms',
+            'GET /meta/connections/:id/ad-accounts',
+            'PATCH /meta/connections/:id/pages/:id',
+            'PATCH /meta/connections/:id/forms/:id',
+            'POST /meta/connections/:id/sync',
+            'DELETE /meta/connections/:id',
+            'GET /webhooks/facebook',
+            'POST /webhooks/facebook',
+          ])
+            assert.ok(checkedResponses.has(route), route)
+          for (const responses of checkedResponses.values())
+            for (const wire of responses) assertNoCredentials(wire)
+          assert.ok(logs.some((line) => line.includes('Request failed')))
+          for (const log of logs) assertNoCredentials(log)
+        },
+      )
+
+      await t.test(
+        'OAuth state pruning removes expired used and unused rows and keeps fresh rows',
+        async () => {
+          const rows = await MetaOAuthState.create([
+            { workspaceId: workspace, nonce: 'expired-unused', expiresAt: new Date(0) },
+            {
+              workspaceId: workspace,
+              nonce: 'expired-used',
+              expiresAt: new Date(0),
+              usedAt: new Date(0),
+            },
+            {
+              workspaceId: workspace,
+              nonce: 'fresh-unused',
+              expiresAt: new Date(Date.now() + 60_000),
+            },
+          ])
+          const rowIds = rows.map((row) => String(row._id)).sort()
+          const rawIds = async () => {
+            const [stored] = await admin.query<(RowDataPacket & { id: string })[]>(
+              'SELECT id FROM ' +
+                schema +
+                '.crm_' +
+                MetaOAuthState.collection.name +
+                ' WHERE id IN (?) ORDER BY id',
+              [rowIds],
+            )
+            return stored.map(({ id }) => id)
+          }
+          assert.deepEqual(await rawIds(), rowIds)
+          await pruneExpiredRecords()
+          assert.deepEqual(await rawIds(), [String(rows[2]._id)])
+        },
+      )
+
+      await t.test('OAuth callback is rate-limited before contacting Meta', async () => {
+        const previousCalls = graphCalls.length
+        let limited: Response | undefined
+        for (let attempt = 0; attempt <= 20; attempt++) {
+          const response = await request('/meta/oauth/callback?state=invalid', owner)
+          if (response.status === 429) {
+            limited = response
+            break
+          }
+          assert.equal(response.status, 302)
+        }
+        assert.ok(limited)
+        assert.ok(limited.headers.get('retry-after'))
+        assert.deepEqual(await limited.json(), {
+          error: 'Too many Meta authorization callbacks. Try again shortly.',
+        })
+        assert.equal(graphCalls.length, previousCalls)
       })
     } finally {
       globalThis.fetch = http

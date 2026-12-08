@@ -21,7 +21,6 @@ import { registerEvent } from './webhooks.js'
 import { disconnectMeta, subscribeMetaPage, withMetaLease } from './meta-management.js'
 import { transaction } from './database.js'
 import { readFacebookCredential } from './meta-credentials.js'
-export { metaCallback } from './facebook-oauth.js'
 export const integrations = Router()
 integrations.use('/facebook', facebookConnect)
 integrations.get('/', async (req, res) => {

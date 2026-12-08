@@ -9,7 +9,7 @@ import { auth, workspaces } from './auth.js'
 import { crm } from './crm.js'
 import { conversations, rules } from './messaging.js'
 import { webhooks } from './webhooks.js'
-import { integrations, metaCallback } from './integrations.js'
+import { integrations } from './integrations.js'
 import { authenticate, failure, manager, workspaced } from './runtime.js'
 import { isSheetAdmin, sheetCampaigns, sheetSources } from './sheet-sources.js'
 import { Member, User, Workspace } from './models.js'
@@ -17,7 +17,7 @@ import { id } from './validation.js'
 import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
 import { metaConfig } from './meta-config.js'
-import { requireMeta } from './facebook-oauth.js'
+import { legacyFacebookCallback, metaCallback, requireMeta } from './facebook-oauth.js'
 import { metaManagement } from './meta-management.js'
 
 export const log = pino({ level: env.LOG_LEVEL || 'info' })
@@ -36,6 +36,7 @@ app.use('/api/v1/webhooks', (req, res, next) => {
       return requireMeta(req, res, () => rawWebhook(req, res, () => webhooks(req, res, next)))
     return rawWebhook(req, res, () => webhooks(req, res, next))
   }
+  // TODO(Phase 5): Remove the development-only legacy WhatsApp webhook routes.
   if (!production) return rawWebhook(req, res, () => webhooks(req, res, next))
   next()
 })
@@ -125,12 +126,15 @@ app.get('/api/v1/integrations/meta/status', authenticate, workspaced, (req, res)
   }
   res.json({ configured: true })
 })
-app.use('/api/v1/meta', metaCallback, metaManagement)
+app.use('/api/v1/meta', metaCallback)
+// TODO(Phase 5): Remove the legacy Meta callback, integration, WhatsApp and automation routes.
 if (!production) {
+  app.use('/api/v1/meta', legacyFacebookCallback)
   app.use('/api/v1/integrations', authenticate, workspaced, integrations)
   app.use('/api/v1/conversations', authenticate, workspaced, conversations)
   app.use('/api/v1', authenticate, workspaced, rules)
 }
+app.use('/api/v1/meta', metaManagement)
 app.use('/api/v1', authenticate, workspaced, crm)
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' })

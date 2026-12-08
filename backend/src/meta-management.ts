@@ -19,7 +19,12 @@ import { id } from './validation.js'
 import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
-metaManagement.use(requireMeta, authenticate, workspaced)
+metaManagement.use(
+  ['/oauth/start', '/oauth/result', '/connections'],
+  requireMeta,
+  authenticate,
+  workspaced,
+)
 metaManagement.get('/oauth/start', (req, res) => startMetaOAuth(req, res))
 metaManagement.get('/oauth/result', async (req, res) => {
   const access = await metaAccess(

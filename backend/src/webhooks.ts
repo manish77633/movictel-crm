@@ -43,7 +43,12 @@ webhooks.get('/:provider', (req, res) => {
     )
   )
     return failure(403, 'Verification failed.')
-  res.type('text/plain').send(z.string().max(128).parse(req.query['hub.challenge']))
+  res.type('text/plain').send(
+    z
+      .string()
+      .regex(/^\d{1,128}$/)
+      .parse(req.query['hub.challenge']),
+  )
 })
 const facebookEvent = z.object({ leadgen_id: providerId, form_id: providerId, page_id: providerId })
 export const inbound = z.object({
@@ -116,6 +121,7 @@ webhooks.post('/:provider', async (req, res) => {
             })
           continue
         }
+        // TODO(Phase 5): Remove the development-only legacy Facebook form lookup.
         if (production) continue
         const form = await FacebookForm.findOne({
           pageId,

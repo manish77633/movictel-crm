@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
+import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { env, required } from './config.js'
 import { transaction } from './database.js'
@@ -26,6 +27,16 @@ import { id, providerId } from './validation.js'
 
 export const facebookConnect = Router()
 export const metaCallback = Router()
+export const legacyFacebookCallback = Router()
+const callbackLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many Meta authorization callbacks. Try again shortly.' },
+})
+
+class MetaPageInUse extends Error {}
 export const facebookReady = () => metaConfig.configured
 export const requiredScopes = [
   'ads_read',
@@ -241,7 +252,7 @@ async function completeOAuth(state: State, code: string) {
           connectionId: { $ne: connectionId },
         }).session(session)
       )
-        return failure(409, 'The Page is already in use.')
+        throw new MetaPageInUse()
       if (
         await FacebookForm.exists({
           workspaceId: { $ne: scope.workspaceId },
@@ -249,7 +260,7 @@ async function completeOAuth(state: State, code: string) {
           selected: true,
         }).session(session)
       )
-        return failure(409, 'The Page is already in use.')
+        throw new MetaPageInUse()
       const legacySelected = state.clientId
         ? []
         : await FacebookForm.distinct('externalId', {
@@ -261,7 +272,7 @@ async function completeOAuth(state: State, code: string) {
         state.clientId &&
         (await FacebookForm.exists({ ...scope, pageId: page.id, selected: true }).session(session))
       )
-        return failure(409, 'The Page is already in use.')
+        throw new MetaPageInUse()
       const stored = await MetaPage.findOneAndUpdate(
         { ...pageScope, pageId: page.id },
         {
@@ -352,9 +363,14 @@ async function callback(req: Request, res: Response, legacy: boolean) {
     if (!code.success) return finish('invalid_code')
     return finish(await completeOAuth(state, code.data))
   } catch (error) {
+    if (error instanceof MetaPageInUse) return finish('page_in_use')
     return finish(error instanceof GraphError ? error.kind : 'connection_failed')
   }
 }
 
-metaCallback.get('/oauth/callback', requireMeta, (req, res) => callback(req, res, false))
-metaCallback.get('/facebook/callback', requireMeta, (req, res) => callback(req, res, true))
+metaCallback.get('/oauth/callback', requireMeta, callbackLimit, (req, res) =>
+  callback(req, res, false),
+)
+legacyFacebookCallback.get('/facebook/callback', requireMeta, callbackLimit, (req, res) =>
+  callback(req, res, true),
+)
