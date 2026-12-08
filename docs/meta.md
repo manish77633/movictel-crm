@@ -4,14 +4,27 @@ Use a Meta Developer app and test assets you are authorized to administer. Set `
 
 ## Facebook and Instagram lead ads
 
-1. Configure [Facebook Login for Business](https://developers.facebook.com/docs/facebook-login/facebook-login-for-business/) and set its configuration ID in `META_FACEBOOK_CONFIG_ID`.
-2. Set `PUBLIC_API_ORIGIN` to the browser-facing application origin. Register the exact OAuth callback `/api/v1/meta/facebook/callback` at this origin so the browser returns with the session and state cookie.
-3. Configure a public HTTPS webhook at `/api/v1/webhooks/facebook`. Subscribe to the `page` object's `leadgen` field with the configured verification token. movictel-crm checks the signed raw body using the app secret.
-4. Verify the Lead Ads and Webhooks permission requirements for your app. Meta lists `leads_retrieval`, `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, and `ads_management` in its Leadgen webhook guide. Check `pages_manage_ads` and App Review requirements in the Lead Ads guide. Grant the app and user access in Leads Access Manager as applicable.
-5. In movictel-crm, connect Facebook, select the authorized Page and forms, and save. Test with Meta’s Lead Ads Testing Tool. Instagram Instant Form leads appear through the connected Page. Use **Sync leads** for historical imports.
+1. Register the browser-facing `/api/v1/meta/oauth/callback` as the exact `META_OAUTH_REDIRECT_URI`. Configure `META_APP_ID`, `META_APP_SECRET`, `META_GRAPH_VERSION`, `META_FRONTEND_REDIRECT_URL`, `META_WEBHOOK_VERIFY_TOKEN`, and `TOKEN_ENCRYPTION_KEY` on the server. When using Facebook Login for Business, set `META_FACEBOOK_CONFIG_ID` and grant the same permissions in the Login for Business configuration.
+2. Request `ads_read`, `leads_retrieval`, `pages_show_list`, `pages_read_engagement`, and `pages_manage_metadata`. Confirm App Review, business verification, and Leads Access Manager grants for your app and Pages.
+3. Configure `/api/v1/webhooks/facebook` as a public HTTPS webhook using `META_WEBHOOK_VERIFY_TOKEN`. Subscribe the app to the Page object's `leadgen` field. The API verifies the signature over the original request bytes. Production delivery uses the Page and form enabled on the new connection.
+4. Enable the Page and the individual forms you want to receive. Instagram Instant Form leads arrive through their connected Page. Use the connection's sync endpoint for historical imports. Connect each Page to a single CRM connection and authorize only the Pages intended for that connection.
+5. Set `META_AUTO_SYNC=true` to enable the daily user-token check. The workspace owner receives a reconnect notification when the token first becomes invalid or has fewer than 10 days remaining.
 6. To permit automatic WhatsApp outreach for a real-time lead from one form, configure `META_OPT_IN_FORM_ID`, `META_OPT_IN_FIELD`, and `META_OPT_IN_ACCEPTED_VALUE` for a question whose wording explicitly records opt-in. Leave them blank if there is no explicit opt-in question. Historical imports enter with unknown consent.
 
 [Meta Lead Ads guide](https://developers.facebook.com/docs/marketing-api/guides/lead-ads/) · [Meta Webhooks for Leads](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-leadgen/)
+
+### API and legacy credentials
+
+Use the authenticated session and `x-workspace-id` for management calls. A CRM admin can pass `clientId` as the workspace client owner's membership ID. Eligible client owners use their own membership.
+
+- `GET /api/v1/meta/oauth/start` returns the authorization URL. Navigate the browser to it. The callback redirects to `META_FRONTEND_REDIRECT_URL` with a single `status` field. For `missing_scopes`, call `GET /api/v1/meta/oauth/result` with the same workspace and optional `clientId` to retrieve the exact permission names.
+- `GET /api/v1/meta/connections` lists visible connections. Append `/:connectionId/pages`, `/:connectionId/forms`, or `/:connectionId/ad-accounts` to list assets.
+- Send `PATCH` to `/:connectionId/pages/:pageId` with `enabled`, or to `/:connectionId/forms/:formId` with `enabled`, `campaignConnectionId`, or both. Use the CRM record IDs returned by the list endpoints. Set `campaignConnectionId` to null to clear a mapping.
+- Send `POST` to `/:connectionId/sync` to queue a historical import. Send `DELETE` to `/:connectionId` to remove the connection and its credentials. A `cleanupPending` result indicates that at least one provider cleanup call could not be confirmed. Imported leads remain in the CRM.
+
+The development integration screen's legacy Facebook URLs use the shared OAuth and management code for workspace-level connections. The legacy OAuth callback URI still requires registration at `PUBLIC_API_ORIGIN/api/v1/meta/facebook/callback` when using that screen. OAuth attempts started before the upgrade must be restarted. Existing legacy Page credentials remain usable in development. Reconnect to provision a complete production connection and enable signed production delivery.
+
+After building and pointing the CLI at the intended database, preview legacy Facebook credential conversion with `npm run migrate:meta-credentials -w backend -- --dry-run`. Review the counts and explicitly pass `--apply` to update eligible rows in place. The command requires the original `CREDENTIAL_KEY` and the new Meta encryption configuration. It reports counts and can safely be rerun.
 
 ## WhatsApp Cloud API
 

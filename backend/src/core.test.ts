@@ -228,6 +228,21 @@ test(
         second = await register('Second')
       const metaStatus = await request('/integrations/meta/status', first)
       assert.equal(metaStatus.status, metaConfig.configured ? 200 : 503)
+      if (!metaConfig.configured) {
+        for (const path of [
+          '/meta/oauth/start',
+          '/meta/oauth/callback',
+          '/meta/oauth/result',
+          '/meta/connections',
+        ]) {
+          const response = await request(path, first)
+          assert.equal(response.status, 503)
+          assert.deepEqual(await response.json(), {
+            configured: false,
+            error: 'Meta Lead Ads is not configured.',
+          })
+        }
+      }
       assert.deepEqual(
         await metaStatus.json(),
         metaConfig.configured
@@ -235,7 +250,8 @@ test(
           : { configured: false, error: 'Meta Lead Ads is not configured.' },
       )
       assert.equal(
-        (await request('/integrations/meta/status', { ...second, workspace: first.workspace })).status,
+        (await request('/integrations/meta/status', { ...second, workspace: first.workspace }))
+          .status,
         403,
       )
       const created = await request('/leads', {
@@ -249,7 +265,8 @@ test(
       assert.equal((await request('/leads', { ...second, workspace: first.workspace })).status, 403)
       await Member.create({ workspaceId: first.workspace, userId: second.userId, role: 'agent' })
       assert.equal(
-        (await request('/integrations/meta/status', { ...second, workspace: first.workspace })).status,
+        (await request('/integrations/meta/status', { ...second, workspace: first.workspace }))
+          .status,
         403,
       )
       assert.equal(
