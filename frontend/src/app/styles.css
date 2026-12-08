@@ -3418,3 +3418,215 @@ dialog[open] {
     border-radius: 18px 18px 0 0;
   }
 }
+
+/* Admin Overview uses the same report data with a quieter, denser reading layout. */
+.app-content [data-overview-refresh] {
+  --overview-border: #dfe5ef;
+  --overview-text: #17223b;
+  --overview-muted: #52617b;
+  --overview-surface: #fff;
+  --overview-tint: #eef2ff;
+  min-width: 0;
+}
+
+.app-content [data-overview-refresh] .page-title:has(> div > h1) {
+  min-height: 0;
+  padding: 9px 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--overview-border);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.app-content [data-overview-refresh] .page-title h1 {
+  color: var(--overview-text);
+  font-family: var(--font-inter), Inter, sans-serif;
+  font-size: clamp(1.65rem, 3vw, 2.45rem);
+  font-weight: 720;
+  letter-spacing: -.048em;
+}
+
+.app-content [data-overview-refresh] .page-title p {
+  color: var(--overview-muted);
+  font-size: .88rem;
+}
+
+.app-content [data-overview-refresh] .metrics-live {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.app-content [data-overview-refresh] .metrics > [data-metric] {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(32px, auto) auto;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  align-content: space-between;
+  row-gap: 12px;
+  min-height: 109px;
+  padding: 11px;
+  overflow: hidden;
+  border: 1px solid var(--overview-border);
+  border-radius: 13px;
+  background: var(--overview-surface);
+  box-shadow: 0 1px 3px #1a315408;
+}
+
+.app-content [data-overview-refresh] .metrics > [data-metric='Total leads'] {
+  border-color: #cbd7ff;
+  background: #f6f8ff;
+  box-shadow: inset 0 2px var(--blue);
+}
+
+.app-content [data-overview-refresh] .metrics [data-metric] > span {
+  display: flex;
+  gap: 6px;
+  font-size: .76rem;
+  line-height: 1.3;
+  color: var(--overview-muted);
+  min-width: 0;
+}
+
+.app-content [data-overview-refresh] .metrics [data-metric] > span svg {
+  grid-row: auto;
+  padding: 5px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--overview-tint);
+  color: #2945c3;
+}
+
+.app-content [data-overview-refresh] .metrics [data-metric='Converted'] > span svg {
+  background: #e7f6ec;
+  color: #13734b;
+}
+
+.app-content [data-overview-refresh] .metrics [data-metric] strong {
+  margin: 0;
+  color: var(--overview-text);
+  font-family: var(--font-inter), Inter, sans-serif;
+  font-size: clamp(1.5rem, 2.7vw, 2.05rem);
+  font-weight: 700;
+  letter-spacing: -.04em;
+}
+
+.app-content [data-overview-refresh] :is(.dashboard-grid > .surface, .recent-leads) {
+  min-width: 0;
+  border: 1px solid var(--overview-border);
+  border-radius: 16px;
+  background: var(--overview-surface);
+  box-shadow: 0 1px 3px #1a315408;
+}
+
+.app-content [data-overview-refresh] .dashboard-grid > .surface > header {
+  padding: 14px 15px 9px;
+}
+
+.app-content [data-overview-refresh] .dashboard-grid > .surface > header h2 {
+  color: var(--overview-text);
+  font-size: .99rem;
+}
+
+.app-content [data-overview-refresh] .dashboard-grid > .surface > header svg,
+.app-content [data-overview-refresh] .recent-leads-icon {
+  color: var(--blue);
+}
+
+.app-content [data-overview-refresh] .chart {
+  height: clamp(205px, 22vw, 280px);
+}
+
+.app-content [data-overview-refresh] .source-item .source {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app-content [data-overview-refresh] .source-item > div {
+  gap: 8px;
+}
+
+.app-content [data-overview-refresh] .source-item strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.app-content [data-overview-refresh] progress::-webkit-progress-value {
+  background: var(--blue);
+}
+
+.app-content [data-overview-refresh] progress::-moz-progress-bar {
+  background: var(--blue);
+}
+
+.app-content [data-overview-filters] {
+  border-left-color: var(--blue);
+  background: #fff;
+}
+
+@media (max-width: 1350px) {
+  .app-content [data-overview-refresh] .metrics-live {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .topbar[data-overview-topbar] {
+    padding-inline: 12px;
+  }
+  .topbar[data-overview-topbar] .top-actions {
+    gap: 6px;
+  }
+  .topbar[data-overview-topbar] .top-actions > :is(button, .avatar) {
+    flex-shrink: 0;
+  }
+  .topbar[data-overview-topbar] .search {
+    min-width: 0;
+  }
+  .topbar[data-overview-topbar] .search input {
+    min-width: 0;
+    width: min(20vw, 128px);
+  }
+}
+
+@media (max-width: 750px) {
+  .app-content [data-overview-refresh] .page-title:has(> div > h1) {
+    padding-bottom: 11px;
+  }
+  .app-content [data-overview-refresh] .metrics > [data-metric] {
+    min-height: 88px;
+    row-gap: 7px;
+    padding: 9px;
+  }
+  .app-content [data-overview-refresh] :is(.dashboard-charts, .overview-bottom) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-content [data-overview-refresh] .date-row {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .app-content [data-overview-refresh] :is(.date-row select, .date-row input, .page-title .button),
+  .app-content [data-overview-filters] :is(select, button) {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-content [data-overview-refresh] .metrics-live {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-content [data-overview-refresh] .metrics [data-metric] svg {
+    animation: overview-metric-settle 230ms ease-out both;
+  }
+  .app-content [data-overview-refresh] .metrics [data-metric]:nth-child(2n) svg {
+    animation-delay: 35ms;
+  }
+}
+
+@keyframes overview-metric-settle {
+  from { transform: translateY(3px) scale(.94); opacity: .78; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}

@@ -282,6 +282,7 @@ function WorkspaceContent() {
       : (requestedView === 'Support' && !canUseSupport) || (requestedView === 'Team' && !canUseTeam)
         ? 'Overview'
         : (requestedView ?? (adminPanel ? 'Admin panel' : 'Overview'))
+  const polishedOverview = view === 'Overview' && !preview && canManage
   const sheets = useApi<CampaignSheet[]>(scope, '/campaign-sheets')
   const campaignSheets = sheets.data || []
   const activeCampaign = campaignSheets.find((sheet) => sheet._id === selectedSheet)
@@ -818,7 +819,10 @@ function WorkspaceContent() {
         </div>
       </aside>
       <div className="app-main">
-        <header className={'topbar' + (view === 'Leads' ? ' topbar-leads' : '')}>
+        <header
+          className={'topbar' + (view === 'Leads' ? ' topbar-leads' : '')}
+          data-overview-topbar={polishedOverview || undefined}
+        >
           <div className="top-title">
             <button
               id="mobile-menu-toggle"
@@ -927,7 +931,11 @@ function WorkspaceContent() {
           )}
           {campaignSheets.length > 0 &&
             ['Overview', 'Analytics', 'Leads', 'Pipeline'].includes(view) && (
-              <section className="surface campaign-toolbar" aria-label="Campaign filters">
+              <section
+                className="surface campaign-toolbar"
+                aria-label="Campaign filters"
+                data-overview-filters={polishedOverview || undefined}
+              >
                 <label>
                   <span>
                     <Sheet size={16} /> Campaign
@@ -972,7 +980,10 @@ function WorkspaceContent() {
               </section>
             )}
           {(view === 'Overview' || view === 'Analytics') && (
-            <div className={'report-layout' + (view === 'Overview' ? ' overview-layout' : '')}>
+            <div
+              className={'report-layout' + (view === 'Overview' ? ' overview-layout' : '')}
+              data-overview-refresh={polishedOverview || undefined}
+            >
               <div className="date-row">
                 <CalendarDays size={15} />
                 <select
@@ -1015,6 +1026,7 @@ function WorkspaceContent() {
                   onAdd={canAddLead ? () => setDialog('add') : undefined}
                   onLeads={() => go('Leads')}
                   extra={view === 'Analytics'}
+                  polishedOverview={polishedOverview}
                 />
               ) : (
                 <Empty loading>Loading workspace metrics…</Empty>
