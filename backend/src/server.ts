@@ -11,6 +11,7 @@ import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { syncDueSheets } from './sheet-sources.js'
 import { checkDueMetaTokens } from './meta-health.js'
+import { drainConversions } from './meta-conversions.js'
 import { drainMetaEvents } from './incoming.js'
 import { syncDueMetaForms } from './meta-poll.js'
 import { metaConfig } from './meta-config.js'
@@ -105,6 +106,7 @@ function pollMetaIntake() {
   metaIntakeRun = Promise.allSettled([
     syncDueMetaForms((formId) => log.warn({ formId }, 'Meta form poll failed')),
     worker ? Promise.resolve() : drainMetaEvents(),
+    worker ? Promise.resolve() : drainConversions(),
   ])
     .then((results) => {
       if (results.some((result) => result.status === 'rejected'))

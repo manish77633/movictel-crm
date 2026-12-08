@@ -1,0 +1,406 @@
+import type { ClientSession } from 'mongoose'
+import { z } from 'zod'
+import { env, production } from './config.js'
+import { transaction } from './database.js'
+import { graph, GraphError } from './graph.js'
+import { log } from './logging.js'
+import { metaConfig } from './meta-config.js'
+import { saveMetaHealth } from './meta-health.js'
+import {
+  Lead,
+  LeadEvent,
+  MetaConnection,
+  MetaDataset,
+  MetaLeadForm,
+  MetaPage,
+  MetaStageEventMapping,
+  Workspace,
+} from './models.js'
+import { publish } from './runtime.js'
+import { digest } from './security.js'
+import { statuses } from './validation.js'
+
+export const conversionType = 'meta.crm_stage'
+const day = 86_400_000
+export const conversionStage = z.enum(statuses)
+export const conversionEventName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u)
+type Stage = z.infer<typeof conversionStage>
+const defaults: Record<Stage, string> = {
+  New: 'Lead',
+  Contacted: 'Lead_Contacted',
+  Interested: 'Lead_Qualified',
+  'Follow-up': 'Lead_FollowUp',
+  Converted: 'Lead_Converted',
+  Lost: 'Lead_Lost',
+}
+export async function stageMappings(workspaceId: string, session?: ClientSession) {
+  const rows = await MetaStageEventMapping.find({ workspaceId })
+    .sort('-updatedAt -_id')
+    .session(session ?? null)
+    .lean()
+  return statuses.map((stage) => {
+    const found = rows.find((row) => row.stage === stage)
+    return {
+      stage,
+      eventName: found?.eventName ?? defaults[stage],
+      enabled: found?.enabled ?? stage !== 'Follow-up',
+    }
+  })
+}
+
+export function hashConversionContact(email?: string, phone?: string) {
+  const normalizedEmail = z.email().safeParse(email?.trim().toLowerCase())
+  const input = phone
+    ?.trim()
+    .replace(/[\s().-]/g, '')
+    .replace(/^00/, '+')
+  const normalizedPhone =
+    input && /^\+?[1-9]\d{6,14}$/.test(input) ? input.replace(/^\+/, '') : undefined
+  return {
+    hashedEmail: normalizedEmail.success ? digest(normalizedEmail.data) : undefined,
+    hashedPhone: normalizedPhone ? digest(normalizedPhone) : undefined,
+  }
+}
+
+export function conversionPayload(event: {
+  eventName: string
+  eventId: string
+  occurredAt: Date
+  metaLeadId: string
+  hashedEmail?: string
+  hashedPhone?: string
+}) {
+  const testCode =
+    !production &&
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,80}$/)
+      .safeParse(env.META_TEST_EVENT_CODE)
+  return {
+    data: [
+      {
+        event_name: event.eventName,
+        event_id: event.eventId,
+        event_time: Math.floor(event.occurredAt.getTime() / 1000),
+        action_source: 'system_generated',
+        user_data: {
+          lead_id: event.metaLeadId,
+          ...(event.hashedEmail && { em: [event.hashedEmail] }),
+          ...(event.hashedPhone && { ph: [event.hashedPhone] }),
+        },
+        custom_data: { event_source: 'crm', lead_event_source: 'Movictel CRM' },
+      },
+    ],
+    ...(testCode && testCode.success && { test_event_code: testCode.data }),
+  }
+}
+
+type ConversionLead = {
+  _id: unknown
+  workspaceId: string
+  metaLeadId?: string
+  metaFormId?: string
+  metaClientId?: string
+  metaConnectionId?: string
+  pageId?: string
+  campaignSheetId?: string
+  receivedAt?: Date
+  createdAt?: Date
+  consent?: string
+  email?: string
+  phone?: string
+}
+
+function inWindow(occurredAt: Date, receivedAt: Date | undefined, now: Date) {
+  return (
+    (!receivedAt ||
+      Math.floor(occurredAt.getTime() / 1000) > Math.floor(receivedAt.getTime() / 1000)) &&
+    occurredAt <= now &&
+    occurredAt.getTime() >= now.getTime() - 7 * day
+  )
+}
+
+async function conversionConnection(row: ConversionLead, session: ClientSession) {
+  const { workspaceId } = row
+  if (row.metaConnectionId)
+    return MetaConnection.findOne({
+      workspaceId,
+      _id: row.metaConnectionId,
+      clientId: row.metaClientId ?? null,
+    }).session(session)
+  if (!row.pageId || !row.metaFormId) return
+  const page = await MetaPage.findOne({ workspaceId, pageId: row.pageId }).session(session)
+  if (
+    !page?.connectionId ||
+    !(await MetaLeadForm.exists({
+      workspaceId,
+      pageId: String(page._id),
+      formId: row.metaFormId,
+    }).session(session))
+  )
+    return
+  return MetaConnection.findOne({
+    workspaceId,
+    _id: page.connectionId,
+    clientId: row.metaClientId ?? null,
+  }).session(session)
+}
+
+export async function queueConversion(
+  row: ConversionLead,
+  stage: Stage,
+  occurredAt: Date,
+  changeId: string,
+  session: ClientSession,
+) {
+  if (!row.metaLeadId && !row.metaFormId && !row.metaConnectionId) return
+  const { workspaceId } = row
+  const leadId = String(row._id)
+  const mapping = (await stageMappings(workspaceId, session)).find((item) => item.stage === stage)
+  const connection = await conversionConnection(row, session)
+  const connectionId = connection ? String(connection._id) : undefined
+  const campaignId = row.campaignSheetId
+  const scope = { workspaceId, connectionId, encryptedAccessToken: { $type: 'string' } }
+  const dataset =
+    connection &&
+    ((campaignId &&
+      (await MetaDataset.findOne({ ...scope, campaignIds: campaignId }).session(session))) ||
+      (await MetaDataset.findOne({ ...scope, connectionDefault: true }).session(session)))
+  const errorClass =
+    !row.metaLeadId || !/^\d{15,17}$/.test(row.metaLeadId)
+      ? 'no_lead_id'
+      : !mapping?.enabled
+        ? 'stage_unmapped'
+        : row.consent !== 'granted'
+          ? 'consent_not_granted'
+          : !inWindow(occurredAt, row.receivedAt ?? row.createdAt, occurredAt)
+            ? 'outside_time_window'
+            : !connection ||
+                !['active', undefined].includes(connection.status) ||
+                connection.health === 'invalid' ||
+                connection.conversionTokenInvalidAt ||
+                (connection.tokenExpiresAt && connection.tokenExpiresAt <= occurredAt)
+              ? 'connection_unavailable'
+              : !dataset
+                ? 'no_dataset'
+                : !metaConfig.configured
+                  ? 'meta_not_configured'
+                  : undefined
+  const eventId = digest([leadId, stage, occurredAt.toISOString(), changeId].join(':'))
+  await LeadEvent.updateOne(
+    { eventId },
+    {
+      $setOnInsert: {
+        workspaceId,
+        leadId,
+        type: conversionType,
+        stage,
+        occurredAt,
+        eventName: mapping?.eventName,
+        connectionId,
+        campaignId,
+        clientId: row.metaClientId,
+        datasetRecordId: dataset ? String(dataset._id) : undefined,
+        status: errorClass ? 'skipped' : 'pending',
+        errorClass,
+        attempts: 0,
+        ...(!errorClass && {
+          metaLeadId: row.metaLeadId,
+          ...hashConversionContact(row.email, row.phone),
+        }),
+      },
+    },
+    { upsert: true, session },
+  )
+}
+
+export function dueConversions(now = new Date()) {
+  return {
+    type: conversionType,
+    status: 'pending',
+    $and: [
+      { $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] },
+      { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
+    ],
+  }
+}
+
+const resultSchema = z.object({
+  events_received: z.number().int().positive(),
+  fbtrace_id: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,128}$/)
+    .optional()
+    .catch(undefined),
+})
+export async function processConversion(eventId: string, now = new Date()) {
+  if (!metaConfig.configured) return
+  const leaseUntil = new Date(now.getTime() + 300_000)
+  const scope = { _id: eventId, leaseUntil }
+  const event = await LeadEvent.findOneAndUpdate(
+    { _id: eventId, ...dueConversions(now) },
+    {
+      $set: { leaseUntil },
+    },
+    { new: true },
+  ).select('+metaLeadId +hashedEmail +hashedPhone')
+  if (!event) return
+  const { workspaceId } = event
+  const finish = async (
+    status: string,
+    errorClass: string | null,
+    nextAttemptAt: Date | null = null,
+    fbtraceId?: string,
+  ) => {
+    await LeadEvent.updateOne(scope, {
+      $set: {
+        status,
+        errorClass,
+        nextAttemptAt,
+        ...(fbtraceId && { fbtraceId }),
+        ...(status === 'sent' && { sentAt: now }),
+      },
+      $unset: {
+        leaseUntil: 1,
+        ...(['sent', 'skipped'].includes(status) && {
+          hashedEmail: 1,
+          hashedPhone: 1,
+          metaLeadId: 1,
+        }),
+      },
+    })
+    if (status !== 'pending' || errorClass) publish(workspaceId)
+  }
+  try {
+    if (!event.occurredAt || !event.metaLeadId || !event.eventName)
+      return await finish('skipped', 'no_lead_id')
+    const row = await Lead.findOne({ workspaceId, _id: event.leadId, archivedAt: null }).lean()
+    if (
+      !row ||
+      row.metaLeadId !== event.metaLeadId ||
+      (row.metaClientId ?? null) !== (event.clientId ?? null) ||
+      (row.campaignSheetId ?? null) !== (event.campaignId ?? null) ||
+      !(await Workspace.exists({ _id: workspaceId, archivedAt: null }))
+    )
+      return await finish('skipped', 'lead_unavailable')
+    if (!inWindow(event.occurredAt, row.receivedAt ?? row.createdAt, now))
+      return await finish('skipped', 'outside_time_window')
+    if (row.consent !== 'granted') return await finish('skipped', 'consent_not_granted')
+    const earlier = await LeadEvent.exists({
+      workspaceId,
+      leadId: event.leadId,
+      type: conversionType,
+      status: 'pending',
+      datasetRecordId: event.datasetRecordId,
+      $or: [
+        { occurredAt: { $lt: event.occurredAt } },
+        { occurredAt: event.occurredAt, _id: { $lt: event._id } },
+      ],
+    })
+    if (earlier)
+      return await finish('pending', event.errorClass ?? null, new Date(now.getTime() + 5000))
+    const connection = await MetaConnection.findOne({
+      workspaceId,
+      _id: event.connectionId,
+      clientId: event.clientId ?? null,
+    }).lean()
+    const dataset = await MetaDataset.findOne({
+      workspaceId,
+      _id: event.datasetRecordId,
+      connectionId: event.connectionId,
+    })
+      .select('+encryptedAccessToken')
+      .lean()
+    if (
+      !dataset?.datasetId ||
+      !dataset.encryptedAccessToken ||
+      (!dataset.connectionDefault && !dataset.campaignIds?.includes(event.campaignId ?? ''))
+    )
+      return await finish('skipped', 'no_dataset')
+
+    if (dataset.tokenInvalidAt && connection && connection.status !== 'revoked')
+      return await finish('pending', 'token_expired', new Date(now.getTime() + 60_000))
+    if (
+      !connection ||
+      connection.status !== 'active' ||
+      connection.health === 'invalid' ||
+      (connection.tokenExpiresAt && connection.tokenExpiresAt <= now)
+    )
+      return await finish('skipped', 'connection_unavailable')
+
+    const eventIdForDelivery = event.eventId
+    if (!eventIdForDelivery) return await finish('skipped', 'invalid_event')
+    const attempts = (event.attempts ?? 0) + 1
+    await LeadEvent.updateOne(scope, { attempts })
+    try {
+      const body = conversionPayload({
+        eventId: eventIdForDelivery,
+        eventName: event.eventName,
+        occurredAt: event.occurredAt,
+        metaLeadId: event.metaLeadId,
+        hashedEmail: event.hashedEmail,
+        hashedPhone: event.hashedPhone,
+      })
+      const token = metaConfig.tokenCipher.decrypt(dataset.encryptedAccessToken)
+      const accepted = resultSchema.parse(
+        await graph(dataset.datasetId + '/events', token, {}, body),
+      )
+      await finish('sent', null, null, accepted.fbtrace_id)
+    } catch (error) {
+      const kind = error instanceof GraphError ? error.kind : 'invalid_provider_response'
+      const trace = error instanceof GraphError ? error.fbtraceId : undefined
+      log.warn({ workspaceId, eventId, errorClass: kind }, 'Meta CRM event delivery failed')
+      if (kind === 'token_expired') {
+        await transaction(async (session) => {
+          if (
+            !(await MetaDataset.exists({
+              _id: dataset._id,
+              workspaceId,
+              encryptedAccessToken: dataset.encryptedAccessToken,
+            }).session(session))
+          )
+            return
+          await MetaDataset.updateOne(
+            { workspaceId, _id: dataset._id },
+            { tokenInvalidAt: now },
+            { session },
+          )
+          const target = { workspaceId, _id: String(connection._id) }
+          await saveMetaHealth(target, 'invalid', connection.tokenExpiresAt ?? null, now, session)
+          await MetaConnection.updateOne(target, { conversionTokenInvalidAt: now }, { session })
+        })
+        await finish('pending', kind, new Date(now.getTime() + 60_000), trace)
+      } else {
+        await finish(
+          attempts >= 5 ? 'failed' : 'pending',
+          kind,
+          attempts >= 5 ? null : new Date(now.getTime() + 5000 * 2 ** (attempts - 1)),
+          trace,
+        )
+      }
+    }
+  } finally {
+    await LeadEvent.updateOne(scope, { $unset: { leaseUntil: 1 } })
+  }
+}
+
+export async function drainConversions() {
+  if (!metaConfig.configured) return
+  const events = await LeadEvent.find(dueConversions())
+    .select('_id')
+    .sort('occurredAt _id')
+    .limit(100)
+  for (const event of events) {
+    const eventId = String(event._id)
+    try {
+      await processConversion(eventId)
+    } catch {
+      log.warn({ eventId }, 'Could not process queued Meta CRM event')
+    }
+  }
+}

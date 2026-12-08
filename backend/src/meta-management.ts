@@ -9,6 +9,7 @@ import {
   Integration,
   MetaAdAccount,
   MetaConnection,
+  MetaDataset,
   MetaLeadForm,
   MetaOAuthState,
   MetaPage,
@@ -316,6 +317,7 @@ export async function disconnectMeta(workspaceId: string, connectionId: string) 
       )
       await MetaPage.deleteMany(scope, { session })
       await MetaAdAccount.deleteMany(scope, { session })
+      await MetaDataset.deleteMany(scope, { session })
       await MetaConnection.deleteOne({ workspaceId, _id: connectionId }, { session })
       if (
         !row?.clientId &&

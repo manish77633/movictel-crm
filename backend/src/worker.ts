@@ -9,11 +9,13 @@ import {
   Member,
   Message,
   Notification,
+  LeadEvent,
   Template,
   WebhookEvent,
   Workspace,
 } from './models.js'
 import { production, required } from './config.js'
+import { dueConversions, processConversion } from './meta-conversions.js'
 import { pendingEventFilter, processEvent } from './incoming.js'
 import { graph } from './graph.js'
 import { ensureChat, outbound, whatsapp } from './messaging.js'
@@ -240,6 +242,7 @@ export async function startWorker() {
   const worker = new Worker(
     'relay-jobs',
     async (job) => {
+      if (job.name === 'conversion') await processConversion(job.data.id)
       if (job.name === 'event') await processEvent(job.data.id)
       if (!production && job.name === 'send') await deliver(job.data.id)
       if (job.name === 'automation') await execute(job.data.id)
@@ -249,6 +252,7 @@ export async function startWorker() {
   worker.on('error', () => console.error('Relay worker connection error.'))
   worker.on('failed', (job) => {
     if (!job || job.attemptsMade < (job.opts.attempts || 1)) return
+    if (job.name === 'conversion') return
     const filter = { _id: job.data.id, status: { $in: ['pending', 'queued', 'sending'] } }
     const update =
       job.name === 'event'
@@ -272,7 +276,7 @@ export async function startWorker() {
       { status: 'sending', startedAt: { $lt: new Date(Date.now() - 120000) } },
       { status: 'unknown' },
     )
-    const [events, messages, executions, tasks] = await Promise.all([
+    const [events, messages, executions, conversions, tasks] = await Promise.all([
       WebhookEvent.find(pendingEventFilter())
         .sort('createdAt')
         .select('_id attempts retryGeneration')
@@ -283,6 +287,10 @@ export async function startWorker() {
       Execution.find({ status: 'pending', dueAt: { $lte: time } })
         .sort('dueAt')
         .select('_id')
+        .limit(100),
+      LeadEvent.find(dueConversions(time))
+        .sort('occurredAt _id')
+        .select('_id attempts retryGeneration nextAttemptAt')
         .limit(100),
       FollowUp.find({
         status: 'pending',
@@ -319,6 +327,26 @@ export async function startWorker() {
           },
         )
       }
+    for (const row of conversions) {
+      const id = String(row._id)
+      await queue.add(
+        'conversion',
+        { id },
+        {
+          jobId: [
+            'meta-crm',
+            id,
+            row.attempts ?? 0,
+            row.retryGeneration ?? 0,
+            row.nextAttemptAt?.getTime() ?? 0,
+          ].join('-'),
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
+      )
+    }
     for (const task of tasks) {
       if (!task.workspaceId || !task.assignedTo) continue
       if (

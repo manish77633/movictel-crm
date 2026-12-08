@@ -7,6 +7,7 @@ import { graph, GraphError } from './graph.js'
 import { writeImportedLeads } from './imported-leads.js'
 import { releaseLeadDigests } from './lead-notifications.js'
 import { metaConfig } from './meta-config.js'
+import { queueConversion } from './meta-conversions.js'
 import { saveMetaHealth } from './meta-health.js'
 import { normalizeLead } from './meta-lead-fields.js'
 import {
@@ -193,6 +194,7 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
                 ...((legacy || (prior && !prior.campaignSheetId)) && {
                   metaLeadId: value.leadId,
                   metaFormId: value.formId,
+                  metaConnectionId: String(connection._id),
                   metaClientId: clientId,
                   campaignSheetId: campaignId,
                   campaignSheetName: campaignName,
@@ -203,6 +205,7 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
                 source,
                 externalId: value.leadId,
                 metaFormId: value.formId,
+                metaConnectionId: String(connection._id),
                 metaClientId: clientId,
                 pageId: value.pageId,
                 formId: value.formId,
@@ -246,6 +249,8 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
         ],
         { session },
       )
+      const imported = await Lead.findOne({ workspaceId, _id: leadId }).session(session)
+      if (imported) await queueConversion(imported, 'New', now, leadId, session)
       if (!value.historical)
         await schedule(workspaceId, leadId, 'lead.imported', batchId, value.formId, session)
     }
