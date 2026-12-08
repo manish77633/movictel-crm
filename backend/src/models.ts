@@ -114,6 +114,7 @@ export const Lead = collection(
     externalId: String,
     metaLeadId: String,
     metaFormId: String,
+    metaClientId: String,
   },
   [
     [
@@ -355,6 +356,18 @@ export const Invitation = collection(
   { email: String, role: String, digest: String, expiresAt: Date },
   [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
 )
+export const MetaOAuthState = collection(
+  'MetaOAuthState',
+  {
+    nonce: { type: String, unique: true },
+    userId: String,
+    clientId: String,
+    expiresAt: Date,
+    usedAt: Date,
+    missingScopes: [String],
+  },
+  [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
+)
 export const MetaConnection = collection('MetaConnection', {
   clientId: String,
   fbUserId: { type: String, required: true },
@@ -362,6 +375,9 @@ export const MetaConnection = collection('MetaConnection', {
   tokenExpiresAt: Date,
   status: { type: String, enum: ['active', 'expired', 'revoked', 'error'], default: 'active' },
   scopes: [String],
+  leaseUntil: Date,
+  health: String,
+  nextHealthCheckAt: Date,
   createdBy: { type: String, required: true },
 })
 export const MetaPage = collection(
@@ -373,7 +389,10 @@ export const MetaPage = collection(
     encryptedPageToken: { type: String, required: true, select: false },
     webhookSubscribed: { type: Boolean, default: false },
   },
-  [[{ workspaceId: 1, connectionId: 1, pageId: 1 }, { unique: true }]],
+  [
+    [{ workspaceId: 1, connectionId: 1, pageId: 1 }, { unique: true }],
+    [{ pageId: 1 }, { unique: true }],
+  ],
 )
 export const MetaLeadForm = collection(
   'MetaLeadForm',
@@ -445,6 +464,7 @@ export const models = [
   Notification,
   LeadDigest,
   Invitation,
+  MetaOAuthState,
   MetaConnection,
   MetaPage,
   MetaLeadForm,
