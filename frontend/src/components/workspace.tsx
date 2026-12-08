@@ -66,6 +66,7 @@ import {
   shortDate,
 } from './dashboard'
 import { Pipeline } from './pipeline'
+import { MetaLeadAds } from './meta-lead-ads'
 import { LeadFilter } from './lead-filter'
 import {
   ClientPreviewContext,
@@ -353,7 +354,9 @@ function WorkspaceContent() {
         : new Date(referenceTime - (Number(range) - 1) * 86400000).toISOString().slice(0, 10) +
           'T00:00:00.000Z'
   const dateEnd = range === 'custom' && to ? to + 'T23:59:59.999Z' : undefined
+  const [reportSource, setReportSource] = useState('')
   const dateParams = new URLSearchParams({
+    ...(view === 'Analytics' && reportSource && { source: reportSource }),
     ...(campaignSheetId && { campaignSheetId }),
     ...(range === 'all' && { allDates: '1' }),
     ...(dateStart && { from: dateStart }),
@@ -986,6 +989,16 @@ function WorkspaceContent() {
                   <option value="30">Last 30 days</option>
                   <option value="custom">Custom range</option>
                 </select>
+                {view === 'Analytics' && !demo && (
+                  <select
+                    aria-label="Lead source"
+                    value={reportSource}
+                    onChange={(event) => setReportSource(event.target.value)}
+                  >
+                    <option value="">All lead sources</option>
+                    <option value="meta-lead-ads">Meta Lead Ads</option>
+                  </select>
+                )}
                 {range === 'custom' && (
                   <>
                     <input
@@ -1360,6 +1373,9 @@ function WorkspaceContent() {
                   </button>
                 ))}
               </nav>
+              {!demo && !preview && (
+                <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager />
+              )}
               <section className="surface panel mobile-admin-workspaces mobile-admin-only">
                 <header>
                   <div>
@@ -1648,6 +1664,14 @@ function WorkspaceContent() {
               refresh={state.refreshWorkspace}
             />
           )}
+          {view === 'Settings' &&
+            !demo &&
+            !preview &&
+            scope &&
+            canUseTeam &&
+            !workspace?.teamMember && (
+              <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager={false} />
+            )}
           {view === 'Settings' && (
             <>
               <div className="page-title">
@@ -1831,7 +1855,10 @@ function WorkspaceContent() {
                 {!!row.sheetFields?.length && (
                   <details className="lead-sheet-details">
                     <summary>
-                      <Sheet size={16} aria-hidden="true" /> Imported fields{' '}
+                      <Sheet size={16} aria-hidden="true" />{' '}
+                      {['Facebook', 'Instagram'].includes(row.source)
+                        ? 'Meta source details'
+                        : 'Imported fields'}{' '}
                       <span>{row.sheetFields.length}</span>
                     </summary>
                     <dl className="lead-sheet-fields">
