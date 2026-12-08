@@ -23,8 +23,9 @@ import { useApi } from './workspace-data'
 const path = '/integrations/google-sheets'
 export type CampaignSheet = {
   _id: string
+  kind?: 'meta'
   campaignName: string
-  tabName: string
+  tabName?: string
   tabs?: { sheetId: number; title: string }[]
   lastSyncAt?: string
   lastChangedAt?: string
@@ -226,7 +227,7 @@ function DuplicateSheetForm({
         Campaign name
         <input
           name="campaignName"
-          defaultValue={(row.campaignName || row.tabName).slice(0, 155) + ' copy'}
+          defaultValue={(row.campaignName || row.tabName || 'Campaign').slice(0, 155) + ' copy'}
           maxLength={160}
           required
         />

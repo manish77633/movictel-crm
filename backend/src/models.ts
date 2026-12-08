@@ -189,8 +189,19 @@ export const SheetConnection = collection(
   'SheetConnection',
   {
     workspaceId: { type: String, required: true, index: true },
-    spreadsheetId: { type: String, required: true },
-    sheetId: { type: Number, required: true },
+    kind: { type: String, enum: ['meta'] },
+    spreadsheetId: {
+      type: String,
+      required(this: { kind?: string }) {
+        return this.kind !== 'meta'
+      },
+    },
+    sheetId: {
+      type: Number,
+      required(this: { kind?: string }) {
+        return this.kind !== 'meta'
+      },
+    },
     tabName: String,
     campaignName: String,
     clientAssignmentCursor: { type: Number, default: 0 },

@@ -18,18 +18,29 @@ import {
   SheetConnection,
   WebhookEvent,
 } from './models.js'
-import { authenticate, failure, publish, workspaced } from './runtime.js'
-import { id } from './validation.js'
+import { authenticate, failure, manager, publish, workspaced } from './runtime.js'
+import { id, line } from './validation.js'
 import { metaDelivery } from './meta-intake.js'
 import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
 metaManagement.use(
-  ['/oauth/start', '/oauth/result', '/connections'],
+  ['/oauth/start', '/oauth/result', '/connections', '/campaigns'],
   requireMeta,
   authenticate,
   workspaced,
 )
+metaManagement.post('/campaigns', async (req, res) => {
+  manager(req)
+  const { campaignName } = z.object({ campaignName: line }).parse(req.body)
+  const campaign = await SheetConnection.create({
+    workspaceId: req.workspaceId,
+    campaignName,
+    kind: 'meta',
+  })
+  publish(req.workspaceId)
+  res.status(201).json({ _id: campaign.id, campaignName, kind: 'meta' })
+})
 metaManagement.get(
   '/oauth/start',
   rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
@@ -140,9 +151,14 @@ metaManagement.post(root + '/sync', async (req, res) => {
   const { workspaceId } = row
   const pages = await MetaPage.distinct('_id', { workspaceId, connectionId })
   if (
-    !(await MetaLeadForm.exists({ workspaceId, pageId: { $in: pages.map(String) }, enabled: true }))
+    !(await MetaLeadForm.exists({
+      workspaceId,
+      pageId: { $in: pages.map(String) },
+      enabled: true,
+      campaignConnectionId: { $type: 'string' },
+    }))
   )
-    return failure(400, 'Select at least one lead form.')
+    return failure(400, 'Enable a lead form and assign it to a campaign.')
   await registerEvent(
     workspaceId,
     'facebook-sync',

@@ -311,6 +311,9 @@ function WorkspaceContent() {
   const campaignSheets = sheets.data || []
   const activeCampaign = campaignSheets.find((sheet) => sheet._id === selectedSheet)
   const campaignSheetId = activeCampaign?._id
+  const canSyncSheets = activeCampaign
+    ? activeCampaign.kind !== 'meta'
+    : campaignSheets.some((campaign) => campaign.kind !== 'meta')
   const latestSheetSync =
     activeCampaign?.lastSyncAt ??
     campaignSheets
@@ -985,24 +988,26 @@ function WorkspaceContent() {
                     ))}
                   </select>
                 </label>
-                <div className="campaign-sync-actions">
-                  <small>
-                    {latestSheetSync
-                      ? 'Last sync ' + new Date(latestSheetSync).toLocaleString()
-                      : 'Waiting for first sync'}
-                  </small>
-                  {!preview && (adminPanel || workspace?.role === 'client') && (
-                    <button
-                      className="button"
-                      type="button"
-                      disabled={sheetSync.busy}
-                      onClick={() => void sheetSync.sync(campaignSheetId)}
-                    >
-                      <RefreshCw size={15} /> {sheetSync.busy ? 'Refreshing�' : 'Refresh leads'}
-                    </button>
-                  )}
-                </div>
-                <SyncFeedback feedback={sheetSync.feedback} />
+                {canSyncSheets && (
+                  <div className="campaign-sync-actions">
+                    <small>
+                      {latestSheetSync
+                        ? 'Last sync ' + new Date(latestSheetSync).toLocaleString()
+                        : 'Waiting for first sync'}
+                    </small>
+                    {!preview && (adminPanel || workspace?.role === 'client') && (
+                      <button
+                        className="button"
+                        type="button"
+                        disabled={sheetSync.busy}
+                        onClick={() => void sheetSync.sync(campaignSheetId)}
+                      >
+                        <RefreshCw size={15} /> {sheetSync.busy ? 'Refreshing�' : 'Refresh leads'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {canSyncSheets && <SyncFeedback feedback={sheetSync.feedback} />}
               </section>
             )}
           {(view === 'Overview' || view === 'Analytics') && (

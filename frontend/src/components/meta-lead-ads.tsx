@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'next/navigation'
 import { api, apiRequest } from '../lib/api'
-import { Dialog } from './crm-forms'
+import { ActionForm, Dialog } from './crm-forms'
 import type { CampaignSheet } from './google-sheets'
 import { useApi } from './workspace-data'
 
@@ -87,6 +87,8 @@ export function MetaLeadAds({
   const [disconnect, setDisconnect] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [creatingCampaign, setCreatingCampaign] = useState(false)
+  const [queuedConnection, setQueuedConnection] = useState('')
   const connectionRows = connections.data?.configured ? connections.data.rows : undefined
   const connection = connectionRows?.find((row) => row._id === selection) ?? connectionRows?.[0]
   const root = connectionsPath + '/' + (connection?._id ?? '')
@@ -234,6 +236,31 @@ export function MetaLeadAds({
       {connection && (
         <>
           <h3>Pages and forms</h3>
+          <div className="toolbar">
+            {manager && (
+              <button className="button" onClick={() => setCreatingCampaign(true)}>
+                Create Meta campaign
+              </button>
+            )}
+            <button
+              className="button"
+              disabled={
+                busy || !forms.data?.some((form) => form.enabled && form.campaignConnectionId)
+              }
+              onClick={() =>
+                void run(async () => {
+                  setQueuedConnection('')
+                  await api(root + '/sync', scope, 'POST')
+                  setQueuedConnection(connection._id)
+                })
+              }
+            >
+              Sync Meta leads
+            </button>
+          </div>
+          {queuedConnection === connection._id && (
+            <p role="status">Meta lead import queued. Check Leads when it finishes.</p>
+          )}
           {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
             query.isError ? (
               <p role="alert" key={index}>
@@ -303,11 +330,13 @@ export function MetaLeadAds({
                     }
                   >
                     <option value="">Unmapped</option>
-                    {campaigns.map((row) => (
-                      <option key={row._id} value={row._id}>
-                        {row.campaignName || row.tabName}
-                      </option>
-                    ))}
+                    {campaigns
+                      .filter((row) => row.kind === 'meta' || row._id === form.campaignConnectionId)
+                      .map((row) => (
+                        <option key={row._id} value={row._id}>
+                          {row.campaignName || row.tabName}
+                        </option>
+                      ))}
                   </select>
                 </label>
                 <small>
@@ -466,6 +495,23 @@ export function MetaLeadAds({
             ))}
           </ul>
         </>
+      )}
+      {creatingCampaign && (
+        <Dialog title="Create Meta campaign" onClose={() => setCreatingCampaign(false)}>
+          <ActionForm
+            label="Create campaign"
+            onSave={async ({ campaignName }) => {
+              await api('/meta/campaigns', scope, 'POST', { campaignName })
+              await cache.invalidateQueries({ queryKey: ['workspace', scope, '/campaign-sheets'] })
+              setCreatingCampaign(false)
+            }}
+          >
+            <label>
+              Campaign name
+              <input name="campaignName" maxLength={160} required autoFocus />
+            </label>
+          </ActionForm>
+        </Dialog>
       )}
       {disconnect && (
         <Dialog title="Disconnect Facebook?" onClose={() => setDisconnect(false)}>
