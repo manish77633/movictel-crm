@@ -14,6 +14,7 @@ import {
   ArrowUpRight,
   CalendarDays,
   CalendarPlus,
+  CheckCircle2,
   ChartNoAxesCombined,
   ChevronRight,
   CircleDot,
@@ -26,6 +27,7 @@ import {
   UsersRound,
 } from 'lucide-react'
 import { Empty } from './crm-forms'
+import { useReducedMotion } from './landing/use-reduced-motion'
 import { type Demo, type Lead, type Report, reportFrom, stages } from '../lib/demo'
 export const shortDate = (date: string) =>
   new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(
@@ -385,6 +387,7 @@ export function Dashboard({
   onAdd,
   onLeads,
   extra = false,
+  polishedOverview = false,
 }: {
   data?: Demo
   report?: Report
@@ -393,8 +396,10 @@ export function Dashboard({
   onAdd?: () => void
   onLeads?: () => void
   extra?: boolean
+  polishedOverview?: boolean
 }) {
   const gradientId = useId()
+  const reducedMotion = useReducedMotion()
   const current = report || (data && reportFrom(data))
   if (!current) return null
   const count = (name: string) => current.stages.find((item) => item._id === name)?.count || 0
@@ -412,7 +417,7 @@ export function Dashboard({
     ...(!preview
       ? ([
           ['New today', current.dates.find((row) => row._id === today)?.count || 0, CalendarDays],
-          ['Converted', count('Converted'), ArrowUpRight],
+          ['Converted', count('Converted'), polishedOverview ? CheckCircle2 : ArrowUpRight],
         ] as const)
       : []),
   ] as const
@@ -421,7 +426,7 @@ export function Dashboard({
     count: row.count,
   }))
   return (
-    <div className="dashboard">
+    <div className="dashboard" data-polished-overview={polishedOverview || undefined}>
       <div className="page-title">
         <div>
           <h1>{extra ? 'Analytics' : 'Overview'}</h1>
@@ -439,9 +444,9 @@ export function Dashboard({
       </div>
       <div className={preview ? 'metrics' : 'metrics metrics-live'}>
         {metrics.map(([label, value, Icon]) => (
-          <div key={label}>
+          <div key={label} data-metric={polishedOverview ? label : undefined}>
             <span>
-              <Icon size={16} /> {label}
+              <Icon size={16} aria-hidden="true" /> {label}
             </span>
             <strong>{value}</strong>
           </div>
@@ -466,8 +471,16 @@ export function Dashboard({
                 <AreaChart data={chart} margin={{ top: 15, right: 12, bottom: 0, left: -18 }}>
                   <defs>
                     <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#536aff" stopOpacity={0.29} />
-                      <stop offset="100%" stopColor="#9c81fe" stopOpacity={0.035} />
+                      <stop
+                        offset="0%"
+                        stopColor={polishedOverview ? 'var(--blue)' : '#536aff'}
+                        stopOpacity={polishedOverview ? 0.16 : 0.29}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={polishedOverview ? 'var(--blue)' : '#9c81fe'}
+                        stopOpacity={0.035}
+                      />
                     </linearGradient>
                   </defs>
                   <CartesianGrid vertical={false} stroke="#e8eaf4" strokeDasharray="4 5" />
@@ -486,7 +499,7 @@ export function Dashboard({
                   />
                   <Tooltip wrapperClassName="chart-tooltip" />
                   <Area
-                    isAnimationActive="auto"
+                    isAnimationActive={polishedOverview && reducedMotion ? false : 'auto'}
                     animationDuration={220}
                     type="monotone"
                     dataKey="count"
@@ -518,6 +531,7 @@ export function Dashboard({
                   <strong>{row.count}</strong>
                 </div>
                 <progress
+                  aria-label={(row._id || 'Unknown') + ' leads'}
                   className={'progress-' + (index % 3)}
                   max={total || 1}
                   value={row.count}
