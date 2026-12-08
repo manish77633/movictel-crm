@@ -232,7 +232,12 @@ function WorkspaceContent() {
   const [requestedView, setView] = useState<View | undefined>(
     () => navigation.find(([name]) => name === requested)?.[0],
   )
-  const [adminTab, setAdminTab] = useState<(typeof adminTabs)[number][0]>('Workspaces')
+  const [adminTab, setAdminTab] = useState<(typeof adminTabs)[number][0]>(() =>
+    params.has('status') ? 'Campaigns' : 'Workspaces',
+  )
+  const [leadSourceTab, setLeadSourceTab] = useState<'Google Sheets' | 'Meta Lead Ads'>(() =>
+    params.has('status') ? 'Meta Lead Ads' : 'Google Sheets',
+  )
   const [drawer, setDrawer] = useState(false),
     [collapsed, setCollapsed] = useState(false)
   const requestedLead = params.get('lead')
@@ -1373,9 +1378,6 @@ function WorkspaceContent() {
                   </button>
                 ))}
               </nav>
-              {!demo && !preview && (
-                <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager />
-              )}
               <section className="surface panel mobile-admin-workspaces mobile-admin-only">
                 <header>
                   <div>
@@ -1434,13 +1436,26 @@ function WorkspaceContent() {
                 </section>
               )}
               <div className="admin-campaigns">
-                <GoogleSheets
-                  key={scope}
-                  scope={scope}
-                  refresh={async () => {
-                    await state.refreshWorkspace()
-                  }}
-                />
+                {!demo && !preview && (
+                  <div className="toolbar lead-source-tabs" role="group" aria-label="Lead sources">
+                    {(['Google Sheets', 'Meta Lead Ads'] as const).map((source) => (
+                      <button
+                        key={source}
+                        type="button"
+                        className={'button' + (leadSourceTab === source ? ' primary' : '')}
+                        aria-pressed={leadSourceTab === source}
+                        onClick={() => setLeadSourceTab(source)}
+                      >
+                        {source}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {leadSourceTab === 'Meta Lead Ads' && !demo && !preview ? (
+                  <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager />
+                ) : (
+                  <GoogleSheets key={scope} scope={scope} refresh={state.refreshWorkspace} />
+                )}
               </div>
               <section className="surface panel admin-client-panel">
                 <div className="page-title">

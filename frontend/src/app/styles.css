@@ -3423,6 +3423,10 @@ dialog[open] {
   margin: 1.5rem 0 0.55rem;
 }
 
+.lead-source-tabs {
+  margin-block-end: 0.75rem;
+}
+
 .meta-connection-status {
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--line);
