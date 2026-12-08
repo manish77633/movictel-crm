@@ -1,12 +1,28 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { required } from './config.js'
 import { failure } from './runtime.js'
-type GraphList<T> = { data: T[]; paging?: { cursors?: { after?: string }; next?: string } }
+
+const providerError = z.object({
+  error: z.object({ code: z.number().optional(), is_transient: z.boolean().optional() }),
+})
+export class GraphError extends Error {
+  readonly status = 502
+  constructor(
+    readonly kind:
+      'token_expired' | 'permission_missing' | 'rate_limited' | 'transient' | 'provider_error',
+  ) {
+    super('Meta could not complete this operation.')
+  }
+}
+let throttleUntil = 0
+
 export async function graph<T>(
   path: string,
   token?: string,
   query: Record<string, string> = {},
   body?: object,
+  method = body ? 'POST' : 'GET',
 ) {
   const version = z
     .string()
@@ -14,35 +30,89 @@ export async function graph<T>(
     .parse(required('META_GRAPH_VERSION'))
   const url = new URL('https://graph.facebook.com/' + version + '/' + path)
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
-  const response = await fetch(url, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      ...(token && { Authorization: 'Bearer ' + token }),
-      ...(body && { 'Content-Type': 'application/json' }),
-    },
-    body: body && JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!response.ok)
-    throw Object.assign(new Error('Meta could not complete this operation.'), {
-      status: 502,
-      providerStatus: response.status,
-    })
-  return response.json() as Promise<T>
+  for (let attempt = 0; ; attempt++) {
+    await delay(Math.max(0, throttleUntil - Date.now()))
+    let response: Response | undefined
+    let payload: unknown
+    try {
+      response = await fetch(url, {
+        method,
+        redirect: 'error',
+        headers: {
+          ...(token && { Authorization: 'Bearer ' + token }),
+          ...(body && { 'Content-Type': 'application/json' }),
+        },
+        body: body && JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      })
+      payload = await response.json()
+    } catch {
+      // Fetch errors may include credential-bearing request URLs.
+    }
+    const usage = response?.headers.get('x-app-usage')
+    if (usage) {
+      try {
+        if (
+          Object.values(JSON.parse(usage)).some((value) => typeof value === 'number' && value >= 80)
+        )
+          throttleUntil = Date.now() + 1000
+      } catch {
+        // Ignore malformed usage telemetry.
+      }
+    }
+    const result = providerError.safeParse(payload)
+    if (response?.ok && payload !== undefined && !result.success) return payload as T
+    const code = result.data?.error.code
+    const kind =
+      code === 190 || response?.status === 401
+        ? 'token_expired'
+        : response?.status === 429 || [4, 17, 32, 613].includes(code ?? 0)
+          ? 'rate_limited'
+          : code === 10 ||
+              (code !== undefined && code >= 200 && code < 300) ||
+              response?.status === 403
+            ? 'permission_missing'
+            : !response || response.status >= 500 || result.data?.error.is_transient
+              ? 'transient'
+              : 'provider_error'
+    if (
+      attempt >= 2 ||
+      !['rate_limited', 'transient'].includes(kind) ||
+      (method === 'POST' && !path.endsWith('/subscribed_apps'))
+    )
+      throw new GraphError(kind)
+    const retryAfter = Number(response?.headers.get('retry-after'))
+    await delay(Math.min(5000, Math.max(250 * 2 ** attempt, retryAfter * 1000 || 0)))
+  }
 }
+
+const listSchema = z.object({
+  data: z.array(z.unknown()),
+  paging: z
+    .object({
+      cursors: z.object({ after: z.string().optional() }).optional(),
+      next: z.string().optional(),
+    })
+    .optional(),
+})
 export async function graphList<T>(path: string, token: string, fields: string) {
   const result: T[] = []
+  const seen = new Set<string>()
   let cursor: string | undefined
   for (let page = 0; page < 100; page++) {
-    const list: GraphList<T> = await graph(path, token, {
-      fields,
-      limit: '100',
-      ...(cursor && { after: cursor }),
-    })
-    result.push(...list.data)
-    cursor = list.paging?.next ? list.paging.cursors?.after : undefined
-    if (!cursor) return result
+    const list = listSchema.parse(
+      await graph(path, token, { fields, limit: '100', ...(cursor && { after: cursor }) }),
+    )
+    result.push(...(list.data as T[]))
+    if (!list.paging?.next) return result
+    cursor = list.paging.cursors?.after
+    if (!cursor || seen.has(cursor)) return failure(502, 'Meta returned invalid pagination.')
+    seen.add(cursor)
   }
   return failure(502, 'Too many Meta results to synchronize in one pass.')
 }
-export const tokenResult = z.object({ access_token: z.string(), expires_in: z.number().optional() })
+
+export const tokenResult = z.object({
+  access_token: z.string().min(1),
+  expires_in: z.number().positive().optional(),
+})
