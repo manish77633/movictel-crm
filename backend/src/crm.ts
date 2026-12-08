@@ -26,6 +26,8 @@ import { email, followUp, id, lead, line, password, role, statuses } from './val
 import { digest, passwordHash, randomToken } from './security.js'
 import { isSheetAdmin, selectedTabs, sheetAdminEmails } from './sheet-sources.js'
 import { sendEmail } from './auth.js'
+import { queueConversion } from './meta-conversions.js'
+import { conversionTimeline } from './meta-conversion-routes.js'
 import { frontend, production } from './config.js'
 
 export const crm = Router()
@@ -161,48 +163,88 @@ crm.get('/leads/:id', async (req, res) => {
   const leadId = id.parse(req.params.id)
   const row = await visibleLead(req, leadId)
   const scope = { workspaceId: req.workspaceId, leadId }
-  const [notes, activities, followUps, conversation] = await Promise.all([
+  const [notes, activities, followUps, conversation, conversions] = await Promise.all([
     Note.find(scope).sort('-createdAt').limit(100),
     Activity.find(scope).sort('-createdAt').limit(100),
     FollowUp.find(scope).sort('dueAt').limit(100),
     Conversation.findOne(scope),
+    conversionTimeline(req, leadId, row.assignedTo),
   ])
-  res.json({ row, notes, activities, followUps, conversation })
+  const timeline = [...activities, ...conversions]
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, 100)
+  res.json({ row, notes, activities: timeline, followUps, conversation })
 })
-async function changeLead(req: Request, input: z.infer<typeof leadInput>) {
-  const row = await visibleLead(req, id.parse(req.params.id))
+async function changeLead(
+  req: Request,
+  leadId: string,
+  input: z.infer<typeof leadInput>,
+  session: mongoose.ClientSession,
+) {
+  const row = await Lead.findOne({ ...leadFilter(req), _id: leadId }).session(session)
+  if (!row) return failure(404, 'Lead not found.')
   const oldStatus = row.status
+  const changedAt = new Date()
   row.set(input)
-  if (input.consent === 'granted' && row.isModified('consent')) row.set('consentAt', new Date())
-  if (input.status === 'Contacted' && !row.contactedAt) row.set('contactedAt', new Date())
+  if (input.consent === 'granted' && row.isModified('consent')) row.set('consentAt', changedAt)
+  if (input.status === 'Contacted' && !row.contactedAt) row.set('contactedAt', changedAt)
   const edited = row.isModified()
-  await row.save()
+  await row.save({ session })
   if (input.status && input.status !== oldStatus) {
-    const event = await record(
-      req.workspaceId,
-      String(row._id),
-      'lead.status',
-      'Moved to ' + input.status,
-      req.userId,
+    const [event] = await Activity.create(
+      [
+        {
+          workspaceId: req.workspaceId,
+          leadId,
+          kind: 'lead.status',
+          detail: 'Moved to ' + input.status,
+          actorId: req.userId,
+        },
+      ],
+      { session },
     )
-    await schedule(
-      req.workspaceId,
-      String(row._id),
-      'lead.status',
-      String(event._id),
-      row.formId ?? undefined,
-    )
+    await schedule(req.workspaceId, leadId, 'lead.status', String(event._id), row.formId, session)
+    await queueConversion(row, input.status, changedAt, String(event._id), session)
   } else if (req.clientPreviewEdit && edited) {
-    await record(req.workspaceId, String(row._id), 'lead.updated', 'Lead updated', req.userId)
+    await Activity.create(
+      [
+        {
+          workspaceId: req.workspaceId,
+          leadId,
+          kind: 'lead.updated',
+          detail: 'Lead updated',
+          actorId: req.userId,
+        },
+      ],
+      { session },
+    )
   }
+  return row
+}
+async function updateLead(req: Request, input: z.infer<typeof leadInput>) {
+  const leadId = id.parse(req.params.id)
+  const row = await transaction((session) => changeLead(req, leadId, input, session))
   publish(req.workspaceId)
   return row
 }
 crm.patch('/leads/:id', async (req, res) => {
-  res.json(await changeLead(req, leadInput.parse(req.body)))
+  res.json(await updateLead(req, leadInput.parse(req.body)))
 })
 crm.patch('/leads/:id/status', async (req, res) => {
-  res.json(await changeLead(req, z.object({ status: z.enum(statuses) }).parse(req.body)))
+  res.json(await updateLead(req, z.object({ status: z.enum(statuses) }).parse(req.body)))
+})
+crm.post('/leads/bulk-status', async (req, res) => {
+  manager(req)
+  const { ids, status } = z
+    .object({ ids: z.array(id).min(1).max(100), status: z.enum(statuses) })
+    .strict()
+    .parse(req.body)
+  const uniqueIds = [...new Set(ids)]
+  await transaction(async (session) => {
+    for (const leadId of uniqueIds) await changeLead(req, leadId, { status }, session)
+  })
+  publish(req.workspaceId)
+  res.json({ updated: uniqueIds.length })
 })
 crm.delete('/leads/:id', async (req, res) => {
   manager(req)

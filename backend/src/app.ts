@@ -18,6 +18,7 @@ import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
 import { metaConfig } from './meta-config.js'
 import { legacyFacebookCallback, metaCallback, requireMeta } from './facebook-oauth.js'
+import { conversionManagement } from './meta-conversion-routes.js'
 import { metaManagement } from './meta-management.js'
 
 export { log } from './logging.js'
@@ -143,7 +144,7 @@ if (!production) {
   app.use('/api/v1/conversations', authenticate, workspaced, conversations)
   app.use('/api/v1', authenticate, workspaced, rules)
 }
-app.use('/api/v1/meta', metaManagement)
+app.use('/api/v1/meta', conversionManagement, metaManagement)
 app.use('/api/v1', authenticate, workspaced, crm)
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' })
