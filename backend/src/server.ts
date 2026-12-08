@@ -10,13 +10,17 @@ import { startWorker } from './worker.js'
 import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { syncDueSheets } from './sheet-sources.js'
+import { checkDueMetaTokens } from './meta-health.js'
 import { metaConfig } from './meta-config.js'
 
 required('ACCESS_SECRET')
 await connectDatabase(models)
 await bootstrapAdmin()
 if (!metaConfig.configured) {
-  log.info({ fields: metaConfig.fields }, 'Meta Lead Ads disabled: configuration missing or invalid.')
+  log.info(
+    { fields: metaConfig.fields },
+    'Meta Lead Ads disabled: configuration missing or invalid.',
+  )
 }
 const server = createServer(app)
 const io = new Server(server, {
@@ -81,6 +85,18 @@ function pollSheets() {
     })
 }
 const sheetTimer = setInterval(pollSheets, 10_000)
+let metaHealthRun: Promise<void> | undefined
+function pollMetaHealth() {
+  if (metaHealthRun || !metaConfig.configured || !metaConfig.settings.META_AUTO_SYNC) return
+  metaHealthRun = checkDueMetaTokens(() => log.warn('Could not check a Meta token.'))
+    .catch(() => log.error('Could not scan Meta token health.'))
+    .finally(() => {
+      metaHealthRun = undefined
+    })
+}
+const metaHealthTimer = setInterval(pollMetaHealth, 60_000)
+metaHealthTimer.unref()
+pollMetaHealth()
 let digestRun: Promise<void> | undefined
 let newDigestReady = false
 function notifyDigestReady() {
@@ -115,6 +131,7 @@ expiryTimer.unref()
 async function shutdown() {
   clearInterval(expiryTimer)
   clearInterval(sheetTimer)
+  clearInterval(metaHealthTimer)
   clearInterval(digestTimer)
   registerLeadDigestDispatcher()
   newDigestReady = false
@@ -122,6 +139,7 @@ async function shutdown() {
   io.close()
   await worker?.()
   await sheetSync
+  await metaHealthRun
   await disconnectDatabase()
 }
 process.once('SIGINT', () => void shutdown())
