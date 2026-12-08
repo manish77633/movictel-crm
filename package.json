@@ -14,6 +14,13 @@
     "lint": "eslint frontend/src backend/src",
     "format": "prettier --write frontend/src backend/src"
   },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "ws": "~8.23.1",
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^11.0.11"
+    }
+  },
   "devDependencies": {
     "concurrently": "^9.2.5",
     "eslint": "^9.39.5",
