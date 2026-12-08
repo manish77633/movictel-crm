@@ -8,6 +8,7 @@ export async function clientAssignees(
   count: number,
   session: ClientSession,
   tabId?: number,
+  clientId?: string,
 ) {
   if (!count) return []
   const members = await Member.find({ workspaceId, role: 'client' })
@@ -18,7 +19,9 @@ export async function clientAssignees(
     members
       .filter(
         (member) =>
-          !member.clientTeamOwnerId && canAccessCampaignTab(member, campaignSheetId, tabId),
+          !member.clientTeamOwnerId &&
+          (!clientId || String(member._id) === clientId) &&
+          canAccessCampaignTab(member, campaignSheetId, tabId),
       )
       .map((member) => String(member._id)),
   )

@@ -1,10 +1,18 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { required } from './config.js'
+import { production, required } from './config.js'
 import { equal, validSignature } from './security.js'
-import { FacebookForm, Integration, WebhookEvent } from './models.js'
+import {
+  FacebookForm,
+  Integration,
+  MetaLeadForm,
+  MetaPage,
+  WebhookEvent,
+  Workspace,
+} from './models.js'
 import { failure } from './runtime.js'
 import { providerId } from './validation.js'
+import { metaConfig } from './meta-config.js'
 export const webhooks = Router()
 export async function registerEvent(
   workspaceId: string,
@@ -23,11 +31,16 @@ export async function registerEvent(
   }
 }
 webhooks.get('/:provider', (req, res) => {
-  z.enum(['facebook', 'whatsapp']).parse(req.params.provider)
+  const provider = z.enum(['facebook', 'whatsapp']).parse(req.params.provider)
   if (
     req.query['hub.mode'] !== 'subscribe' ||
     typeof req.query['hub.verify_token'] !== 'string' ||
-    !equal(req.query['hub.verify_token'], required('META_WEBHOOK_TOKEN'))
+    !equal(
+      req.query['hub.verify_token'],
+      provider === 'facebook' && metaConfig.configured
+        ? metaConfig.settings.META_WEBHOOK_VERIFY_TOKEN
+        : required('META_WEBHOOK_TOKEN'),
+    )
   )
     return failure(403, 'Verification failed.')
   res.type('text/plain').send(z.string().max(128).parse(req.query['hub.challenge']))
@@ -82,6 +95,28 @@ webhooks.post('/:provider', async (req, res) => {
         const item = facebookEvent.safeParse(change.value)
         if (!item.success) continue
         const { page_id: pageId, form_id: formId, leadgen_id: leadId } = item.data
+        const page = await MetaPage.findOne({ pageId }).lean()
+        if (page) {
+          const metaPageId = String(page._id)
+          if (
+            page.webhookSubscribed &&
+            (await Workspace.exists({ _id: page.workspaceId, archivedAt: null })) &&
+            (await MetaLeadForm.exists({
+              workspaceId: page.workspaceId,
+              pageId: metaPageId,
+              formId,
+              enabled: true,
+            }))
+          )
+            await registerEvent(page.workspaceId, provider, page.workspaceId + ':' + leadId, {
+              pageId,
+              formId,
+              leadId,
+              metaPageId,
+            })
+          continue
+        }
+        if (production) continue
         const form = await FacebookForm.findOne({
           pageId,
           externalId: formId,

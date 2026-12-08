@@ -14,7 +14,7 @@ import {
   Workspace,
 } from './models.js'
 import { production, required } from './config.js'
-import { processEvent } from './incoming.js'
+import { pendingEventFilter, processEvent } from './incoming.js'
 import { graph } from './graph.js'
 import { ensureChat, outbound, whatsapp } from './messaging.js'
 import { messagingError } from './security.js'
@@ -240,7 +240,7 @@ export async function startWorker() {
   const worker = new Worker(
     'relay-jobs',
     async (job) => {
-      if (!production && job.name === 'event') await processEvent(job.data.id)
+      if (job.name === 'event') await processEvent(job.data.id)
       if (!production && job.name === 'send') await deliver(job.data.id)
       if (job.name === 'automation') await execute(job.data.id)
     },
@@ -273,9 +273,7 @@ export async function startWorker() {
       { status: 'unknown' },
     )
     const [events, messages, executions, tasks] = await Promise.all([
-      production
-        ? []
-        : WebhookEvent.find({ status: 'pending' }).sort('createdAt').select('_id').limit(100),
+      WebhookEvent.find(pendingEventFilter()).sort('createdAt').select('_id').limit(100),
       production
         ? []
         : Message.find({ status: 'queued' }).sort('createdAt').select('_id').limit(100),

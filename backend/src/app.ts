@@ -17,6 +17,8 @@ import { id } from './validation.js'
 import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
 import { metaConfig } from './meta-config.js'
+import { requireMeta } from './facebook-oauth.js'
+import { metaManagement } from './meta-management.js'
 
 export const log = pino({ level: env.LOG_LEVEL || 'info' })
 export const app = express()
@@ -27,8 +29,16 @@ app.get('/api/v1/health', async (_req, res) => {
   const ready = await databaseHealthy()
   res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'unavailable' })
 })
-if (!production)
-  app.use('/api/v1/webhooks', express.raw({ type: 'application/json', limit: '512kb' }), webhooks)
+const rawWebhook = express.raw({ type: 'application/json', limit: '512kb' })
+app.use('/api/v1/webhooks', (req, res, next) => {
+  if (req.path === '/facebook') {
+    if (production || metaConfig.configured)
+      return requireMeta(req, res, () => rawWebhook(req, res, () => webhooks(req, res, next)))
+    return rawWebhook(req, res, () => webhooks(req, res, next))
+  }
+  if (!production) return rawWebhook(req, res, () => webhooks(req, res, next))
+  next()
+})
 app.use(express.json({ limit: '64kb' }), cookieParser())
 app.use((req, res, next) => {
   const origin = req.header('origin')
@@ -115,8 +125,8 @@ app.get('/api/v1/integrations/meta/status', authenticate, workspaced, (req, res)
   }
   res.json({ configured: true })
 })
+app.use('/api/v1/meta', metaCallback, metaManagement)
 if (!production) {
-  app.use('/api/v1/meta', metaCallback)
   app.use('/api/v1/integrations', authenticate, workspaced, integrations)
   app.use('/api/v1/conversations', authenticate, workspaced, conversations)
   app.use('/api/v1', authenticate, workspaced, rules)

@@ -116,6 +116,7 @@ export function leadFilter(req: Request) {
   return {
     workspaceId: req.workspaceId,
     archivedAt: null,
+    ...(req.role === 'client' && { metaClientId: { $in: [null, req.clientTeamOwnerId] } }),
     ...(req.role === 'agent' ? { assignedTo: req.userId } : {}),
     ...(restricted && {
       $and: [
