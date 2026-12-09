@@ -322,7 +322,7 @@ integrations.post('/:provider/disconnect', async (req, res) => {
     })
     for (const connectionId of connections)
       cleanupPending =
-        (await disconnectMeta(req.workspaceId, String(connectionId))) || cleanupPending
+        (await disconnectMeta(req.workspaceId, String(connectionId), req.userId)) || cleanupPending
     const legacyIds = await FacebookForm.distinct('pageId', {
       workspaceId: req.workspaceId,
       selected: true,

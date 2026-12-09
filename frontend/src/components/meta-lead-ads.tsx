@@ -122,6 +122,14 @@ export function MetaLeadAds({
     workspaces: { _id: string; name: string }[]
     connections: { _id: string; workspaceId: string; status: string; health: string }[]
     pages: (Page & { connectionId: string })[]
+    audit: {
+      _id: string
+      workspaceId: string
+      actorId: string
+      action: string
+      target?: string
+      createdAt: string
+    }[]
   }>(scope, '/meta/overview', crmAdmin)
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
   const forms = useApi<LeadForm[]>(scope, root + '/forms', enabled)
@@ -206,6 +214,27 @@ export function MetaLeadAds({
                       </li>
                     ))}
                 </ul>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {overview.data && (
+        <details>
+          <summary>Recent Meta audit activity</summary>
+          <ul className="row-list">
+            {overview.data.audit.map((entry) => (
+              <li key={entry._id}>
+                <strong>{entry.action}</strong>
+                <span>
+                  {overview.data?.workspaces.find((row) => row._id === entry.workspaceId)?.name ??
+                    entry.workspaceId}
+                </span>
+                <span>
+                  User {entry.actorId}
+                  {entry.target && ' / Page ' + entry.target}
+                </span>
+                <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
               </li>
             ))}
           </ul>

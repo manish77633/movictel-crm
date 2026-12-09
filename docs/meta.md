@@ -25,7 +25,7 @@ Use the authenticated session and `x-workspace-id` for management calls. A CRM a
 
 - `GET /api/v1/meta/oauth/start` returns the authorization URL. The callback redirects with `status=select_pages` and an opaque `selectionId`. The 15-minute selection is tied to the requesting workspace and user. The callback allows 20 requests per minute per IP. For `missing_scopes`, read `GET /api/v1/meta/oauth/result` to retrieve the exact permission names.
 - Use `GET /api/v1/meta/oauth/selections/:selectionId` to list discovered Pages. Send `POST` with `pageIds` to verify leads access and connect just those Pages. Use `DELETE` to cancel. A CRM admin can explicitly move a linked Page by sending `moves`, keyed by selected Page ID with the current holder's workspace ID. A move disables the previous form mappings and starts a new lead intake boundary. Imported leads stay in their original workspace.
-- CRM admins can read `GET /api/v1/meta/overview` from a workspace they administer.
+- CRM admins can read `GET /api/v1/meta/overview` from a workspace they administer. Admin Panel shows the latest 100 audit entries with the action, actor, timestamp, workspace, and Page ID when applicable.
 - `GET /api/v1/meta/connections` lists visible connections. Append `/:connectionId/pages`, `/:connectionId/forms`, or `/:connectionId/ad-accounts` to list assets.
 - Send `PATCH` to `/:connectionId/pages/:pageId` with `enabled`, or to `/:connectionId/forms/:formId` with `enabled`, `campaignConnectionId`, or both. Use the CRM record IDs returned by the list endpoints. Set `campaignConnectionId` to null to clear a mapping.
 - Send `DELETE /:connectionId/pages/:pageId` to unsubscribe and remove a Page. Imported leads remain in the workspace.

@@ -219,7 +219,7 @@ const selectionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 async function pendingSelection(req: Request) {
   const selectionId = selectionIdSchema.parse(req.params.selectionId)
-  await metaAccess(req.workspaceId, req.userId)
+  const requester = await metaAccess(req.workspaceId, req.userId)
   const query = {
     selectionId,
     workspaceId: req.workspaceId,
@@ -227,10 +227,9 @@ async function pendingSelection(req: Request) {
     expiresAt: { $gt: new Date() },
   }
   const pending = await MetaPendingConnection.findOne(query).select('+encryptedUserToken')
-  if (!pending) return failure(404, 'Page selection expired or unavailable.')
-  const access = await metaAccess(req.workspaceId, req.userId, pending.clientId)
-  if (pending.userId !== req.userId && !access.admin)
+  if (!pending || (pending.userId !== req.userId && !requester.admin))
     return failure(404, 'Page selection expired or unavailable.')
+  const access = await metaAccess(req.workspaceId, req.userId, pending.clientId)
   return { pending, query, admin: access.admin }
 }
 
@@ -421,6 +420,7 @@ async function savePage(
           connectionId,
           actorId: state.userId,
           action: previous ? 'connection.reconnect' : 'connection.connect',
+          target: page.id,
         },
       ],
       { session },

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { rateLimit } from 'express-rate-limit'
 import { Router, type Request } from 'express'
 import { z } from 'zod'
@@ -71,7 +72,7 @@ metaManagement.get('/oauth/result', async (req, res) => {
 metaManagement.get('/overview', async (req, res) => {
   if (!(await metaAccess(req.workspaceId, req.userId)).admin)
     return failure(403, 'CRM admin access required.')
-  const [workspaces, connections, pages, forms, mappings, events] = await Promise.all([
+  const [workspaces, connections, pages, forms, mappings, events, audit] = await Promise.all([
     Workspace.find({}).select('name archivedAt').lean(),
     MetaConnection.find({}).select('workspaceId clientId fbUserId status health').lean(),
     MetaPage.find({})
@@ -86,8 +87,13 @@ metaManagement.get('/overview', async (req, res) => {
       .sort('-createdAt')
       .limit(100)
       .lean(),
+    MetaAudit.find({})
+      .select('workspaceId connectionId actorId action target createdAt')
+      .sort('-createdAt')
+      .limit(100)
+      .lean(),
   ])
-  res.json({ workspaces, connections, pages, forms, events })
+  res.json({ workspaces, connections, pages, forms, mappings, events, audit })
 })
 
 metaManagement.get('/connections', async (req, res) => {
@@ -212,12 +218,32 @@ metaManagement.post(root + '/backfill', async (req, res) => {
   if (start >= end || end > Date.now() || end - start > 30 * 86400_000)
     return failure(400, 'Choose a past date range of up to 30 days.')
   const connectionId = String(row._id)
-  await registerEvent(
-    row.workspaceId,
-    'facebook-sync',
-    row.workspaceId + ':' + connectionId + ':' + Date.now(),
-    { connectionId, range: { from, to } },
-  )
+  await transaction(async (session) => {
+    const scope = { workspaceId: row.workspaceId, connectionId }
+    const pages = await MetaPage.find(scope).select('pageId').session(session).lean()
+    const { workspaceId } = scope
+    await WebhookEvent.create(
+      [
+        {
+          workspaceId,
+          provider: 'facebook-sync',
+          eventKey: randomUUID(),
+          status: 'pending',
+          payload: { connectionId, range: { from, to } },
+        },
+      ],
+      { session },
+    )
+    await MetaAudit.create(
+      (pages.length ? pages.map((page) => page.pageId) : [undefined]).map((target) => ({
+        ...scope,
+        actorId: req.userId,
+        action: 'connection.backfill',
+        target,
+      })),
+      { session },
+    )
+  })
   res.status(202).json({ queued: true })
 })
 
@@ -382,7 +408,7 @@ metaManagement.patch(root + '/forms/:formId', async (req, res) => {
   res.json({ ok: true })
 })
 
-export async function disconnectMeta(workspaceId: string, connectionId: string, actorId?: string) {
+export async function disconnectMeta(workspaceId: string, connectionId: string, actorId: string) {
   return withMetaLease(workspaceId, connectionId, async () => {
     const scope = { workspaceId, connectionId }
     const row = await MetaConnection.findOne({ workspaceId, _id: connectionId }).select(
@@ -420,7 +446,12 @@ export async function disconnectMeta(workspaceId: string, connectionId: string, 
     }
     await transaction(async (session) => {
       await MetaAudit.create(
-        [{ workspaceId, connectionId, actorId, action: 'connection.disconnect' }],
+        (pages.length ? pages.map((page) => page.pageId) : [undefined]).map((target) => ({
+          ...scope,
+          actorId,
+          action: 'connection.disconnect',
+          target,
+        })),
         { session },
       )
       await MetaLeadForm.deleteMany(
