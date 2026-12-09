@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowLeft, Inbox, X, type LucideIcon } from 'lucide-react'
 import { stages, type Lead } from '../lib/demo'
@@ -110,10 +111,10 @@ export function ActionForm({
           {error}
         </span>
       )}
-      <button className="button primary" disabled={busy}>
+      <Button size="compact" type="submit" className="button primary" disabled={busy}>
         {icon}
         {busy ? 'Saving…' : label}
-      </button>
+      </Button>
     </form>
   )
 }

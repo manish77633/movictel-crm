@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import { useState } from 'react'
 import { GoogleSheetsIcon } from './google-sheets-icon'
 import { useQuery } from '@tanstack/react-query'
@@ -156,14 +157,15 @@ function WorkbookTabs({
         )
       })}
       {changed && (
-        <button
+        <Button
+          size="compact"
           type="button"
           className="button primary"
           disabled={!selected.length || disabled || saving}
           onClick={() => void save()}
         >
           <Save size={14} /> {saving ? 'Saving…' : 'Save tabs'}
-        </button>
+        </Button>
       )}
       {changed && !selected.length && <small>Select at least one tab.</small>}
       {error && (
@@ -672,9 +674,14 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
             }}
           />
         ) : (
-          <button className="button primary" type="button" onClick={() => setAdding(true)}>
+          <Button
+            size="compact"
+            className="button primary"
+            type="button"
+            onClick={() => setAdding(true)}
+          >
             <Plus size={15} /> Add sheet
-          </button>
+          </Button>
         ))}
     </section>
   )

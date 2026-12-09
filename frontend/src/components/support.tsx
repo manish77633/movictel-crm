@@ -1,5 +1,6 @@
 'use client'
 
+import { Button } from './landing/button'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, CircleHelp, MessageCircle, Send } from 'lucide-react'
 import { api } from '../lib/api'
@@ -225,15 +226,17 @@ function SupportChat({
             maxLength={4000}
             required
           />
-          <button
+          <Button
+            size="compact"
+            type="submit"
             className="button primary support-send"
             onPointerDown={(event) => event.preventDefault()}
             aria-label={busy ? 'Sending message' : 'Send message'}
             disabled={busy || !text.trim()}
           >
             <Send size={17} aria-hidden="true" />
-            <span>{busy ? 'Sending…' : 'Send'}</span>
-          </button>
+            <span className="support-send-label">{busy ? 'Sending…' : 'Send'}</span>
+          </Button>
         </div>
       </form>
     </section>

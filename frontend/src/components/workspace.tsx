@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useContext, useEffect, useRef, useState } from 'react'
@@ -658,12 +659,13 @@ function WorkspaceContent() {
             <>
               <p>{account.error.message}</p>
               {!preview && (
-                <Link
+                <Button
+                  size="compact"
                   className="button primary"
                   href={'/account?' + new URLSearchParams({ next: '/workspace?' + params })}
                 >
                   Log in
-                </Link>
+                </Button>
               )}
             </>
           )}
@@ -1170,9 +1172,13 @@ function WorkspaceContent() {
                     </button>
                   )}
                   {canAddLead && (
-                    <button className="button primary" onClick={() => setDialog('add')}>
+                    <Button
+                      size="compact"
+                      className="button primary"
+                      onClick={() => setDialog('add')}
+                    >
                       <Plus size={16} /> Add lead
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -1444,9 +1450,13 @@ function WorkspaceContent() {
                     <h2>Workspaces</h2>
                     <p>Switch between workspaces you can access.</p>
                   </div>
-                  <button className="button primary" onClick={() => setDialog('workspaces')}>
+                  <Button
+                    size="compact"
+                    className="button primary"
+                    onClick={() => setDialog('workspaces')}
+                  >
                     <Plus size={16} /> Create workspace
-                  </button>
+                  </Button>
                 </header>
                 <ul className="row-list">
                   {account.data?.rows.map((item) => (
@@ -1540,7 +1550,8 @@ function WorkspaceContent() {
                     >
                       <KeyRound size={15} /> Grant access
                     </button>
-                    <button
+                    <Button
+                      size="compact"
                       className="button primary admin-client-action"
                       onClick={() => {
                         setClientCampaignIds([])
@@ -1549,7 +1560,7 @@ function WorkspaceContent() {
                       }}
                     >
                       <UserPlus size={15} /> New client
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <p className="admin-client-access-title">
@@ -1672,9 +1683,13 @@ function WorkspaceContent() {
                   </p>
                 </div>
                 {canCreateTeamMember && (
-                  <button className="button primary" onClick={() => setDialog('team-member')}>
+                  <Button
+                    size="compact"
+                    className="button primary"
+                    onClick={() => setDialog('team-member')}
+                  >
                     <UserPlus size={16} /> Add team member
-                  </button>
+                  </Button>
                 )}
               </div>
               <section className="surface">

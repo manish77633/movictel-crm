@@ -1,3 +1,6 @@
+import { Button } from './landing/button'
+import { Activity, ArrowUpRight, ChevronDown, Link2, SlidersHorizontal } from 'lucide-react'
+import { SiMeta } from 'react-icons/si'
 import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
@@ -103,6 +106,9 @@ export function MetaLeadAds({
 }) {
   const cache = useQueryClient()
   const datasetOptions = useId()
+  const panelId = useId()
+  const [view, setView] = useState<'setup' | 'conversions' | 'activity'>('setup')
+  const activeView = !manager && view === 'conversions' ? 'setup' : view
   const params = useSearchParams()
   const status = params.get('status') ?? ''
   const selectionId = status === 'select_pages' ? params.get('selectionId') : null
@@ -224,12 +230,655 @@ export function MetaLeadAds({
 
   return (
     <section className="surface panel meta-lead-ads">
-      <header>
-        <h2>Meta Lead Ads</h2>
+      <header className="meta-panel-header">
+        <span className="meta-brand-mark">
+          <SiMeta size={23} aria-hidden="true" />
+        </span>
+        <div>
+          <h2>Meta Lead Ads</h2>
+          <p>Connect Facebook Pages, route lead forms, and monitor delivery.</p>
+        </div>
+        {connection && (
+          <span
+            className="meta-connection-status"
+            data-health={connection.status === 'active' ? connection.health : 'invalid'}
+          >
+            {connection.status !== 'active' || connection.health === 'invalid'
+              ? 'Reconnect needed'
+              : connection.health === 'expiring'
+                ? 'Access expiring'
+                : 'Connected'}
+          </span>
+        )}
       </header>
+      {selectionId && selectionId !== closedSelection && (
+        <MetaPagePicker
+          key={selectionId}
+          scope={scope}
+          selectionId={selectionId}
+          onFinish={(results) => {
+            setPageResults(results)
+            finishSelection()
+            void cache.invalidateQueries({ queryKey: ['workspace', scope] })
+          }}
+        />
+      )}
+      {pageResults.length > 0 && (
+        <ul aria-label="Page selection results" aria-live="polite">
+          {pageResults.map((page) => (
+            <li key={page.id}>
+              {page.name ?? page.id} - {page.message ?? pageLabels[page.status]}
+            </li>
+          ))}
+        </ul>
+      )}
+      {removePage && (
+        <Dialog title="Remove Facebook Page" onClose={() => setRemovePage(null)}>
+          <p>Remove {removePage.name}? Existing leads stay in the workspace.</p>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => setRemovePage(null)}
+          >
+            Cancel
+          </button>
+          <Button
+            size="compact"
+            type="button"
+            className="button primary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await apiRequest(root + '/pages/' + removePage._id, scope, 'DELETE').then(
+                  async (response) => {
+                    if (!response.ok) throw new Error((await response.json()).error)
+                  },
+                )
+                setRemovePage(null)
+              })
+            }
+          >
+            Remove Page
+          </Button>
+        </Dialog>
+      )}
+      {oauthMessages[status] && (status !== 'connected' || !connection) && (
+        <p role="status">
+          {oauthMessages[status]} {oauthResult.data?.missingScopes.join(', ')}
+        </p>
+      )}
+      {syncMessage && <p role="status">{syncMessage}</p>}
+      {error && <p role="alert">{error}</p>}
+      {connections.isPending && <p role="status">Loading Facebook connections…</p>}
+      {connections.isError && (
+        <p role="alert">
+          {connections.error.message}{' '}
+          <button type="button" className="button" onClick={() => void connections.refetch()}>
+            Retry
+          </button>
+        </p>
+      )}
+      {connections.data?.configured === false && (
+        <>
+          <p role="status">
+            {manager
+              ? 'Meta setup is required. Configure the Meta app and OAuth callback on the CRM backend, then restart the API.'
+              : 'Meta setup is required. Ask your CRM administrator to configure the Meta integration.'}
+          </p>
+          <div className="toolbar">
+            <Button size="compact" type="button" className="button primary" disabled>
+              Connect Facebook
+            </Button>
+            <button
+              type="button"
+              className="button"
+              disabled={connections.isFetching}
+              onClick={() => void connections.refetch()}
+            >
+              Check configuration
+            </button>
+          </div>
+        </>
+      )}
+      {connectionRows && (
+        <div className="meta-account-bar">
+          {connection ? (
+            <label className="meta-field">
+              Facebook connection
+              <select value={connection._id} onChange={(event) => setSelection(event.target.value)}>
+                {connectionRows.map((row) => (
+                  <option value={row._id} key={row._id}>
+                    Facebook account {row.fbUserId}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p>No Facebook connections yet.</p>
+          )}
+          <div className="meta-actions">
+            {connection && (
+              <>
+                <button
+                  className="button"
+                  disabled={busy}
+                  onClick={() => connect(connection.clientId)}
+                >
+                  Reconnect
+                </button>
+                <button
+                  className="button meta-danger"
+                  disabled={busy}
+                  onClick={() => setDisconnect(true)}
+                >
+                  Disconnect
+                </button>
+              </>
+            )}
+            <Button
+              size="compact"
+              className="button primary"
+              disabled={busy}
+              onClick={() => connect()}
+            >
+              <Link2 size={16} aria-hidden="true" /> Connect Facebook
+            </Button>
+          </div>
+        </div>
+      )}
+      {connection && (
+        <>
+          <nav className="meta-panel-nav" aria-label="Meta settings">
+            <button
+              type="button"
+              aria-pressed={activeView === 'setup'}
+              aria-controls={panelId + '-setup'}
+              onClick={() => setView('setup')}
+            >
+              <Link2 size={16} aria-hidden="true" /> Setup
+            </button>
+            {manager && (
+              <button
+                type="button"
+                aria-pressed={activeView === 'conversions'}
+                aria-controls={panelId + '-conversions'}
+                onClick={() => setView('conversions')}
+              >
+                <SlidersHorizontal size={16} aria-hidden="true" /> Conversions
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={activeView === 'activity'}
+              aria-controls={panelId + '-activity'}
+              onClick={() => setView('activity')}
+            >
+              <Activity size={16} aria-hidden="true" /> Activity
+            </button>
+          </nav>
+          <section
+            className="meta-pane"
+            id={panelId + '-setup'}
+            hidden={activeView !== 'setup'}
+            aria-label="Pages and forms"
+          >
+            <div className="meta-section-heading">
+              <div>
+                <h3>Pages and forms</h3>
+                <p>Choose which Pages send leads and map each form to a campaign.</p>
+              </div>
+            </div>
+            <div className="meta-actions meta-setup-actions">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => connect(connection.clientId)}
+              >
+                Add Facebook Pages
+              </button>
+              {manager && (
+                <button className="button" onClick={() => setCreatingCampaign(true)}>
+                  Create Meta campaign
+                </button>
+              )}
+              <button
+                className="button"
+                disabled={
+                  busy || !forms.data?.some((form) => form.enabled && form.campaignConnectionId)
+                }
+                onClick={() =>
+                  void run(async () => {
+                    await api(root + '/sync', scope, 'POST')
+                    setSyncMessage('Meta lead import queued. Check Leads when it finishes.')
+                  })
+                }
+              >
+                Sync Meta leads
+              </button>
+            </div>
+            {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
+              query.isError ? (
+                <p role="alert" key={index}>
+                  {query.error.message}
+                </p>
+              ) : null,
+            )}
+            {crmAdmin && (
+              <details className="meta-disclosure">
+                <summary>
+                  Backfill past Meta leads <ChevronDown size={16} aria-hidden="true" />
+                </summary>
+                <form
+                  className="toolbar"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    const data = new FormData(event.currentTarget)
+                    void run(async () => {
+                      await api(root + '/backfill', scope, 'POST', {
+                        from: new Date(String(data.get('from'))).toISOString(),
+                        to: new Date(String(data.get('to'))).toISOString(),
+                      })
+                      setSyncMessage('Meta backfill queued.')
+                    })
+                  }}
+                >
+                  <label>
+                    From
+                    <input name="from" type="datetime-local" required />
+                  </label>
+                  <label>
+                    To
+                    <input name="to" type="datetime-local" required />
+                  </label>
+                  <button className="button" disabled={busy}>
+                    Queue backfill
+                  </button>
+                </form>
+                <small>Choose a past date range of up to 30 days.</small>
+              </details>
+            )}
+            {(pages.isPending || forms.isPending) && <p role="status">Loading Pages and forms…</p>}
+            {pages.data?.length === 0 && <p>No Pages are available for this connection.</p>}
+            <ul className="meta-list meta-pages">
+              {pages.data?.map((page) => (
+                <li key={page._id}>
+                  <label className="meta-setting">
+                    <span>
+                      {page.name}
+                      <small>Lead webhook</small>
+                    </span>
+                    <input
+                      className="meta-switch"
+                      role="switch"
+                      type="checkbox"
+                      checked={page.webhookSubscribed}
+                      disabled={busy}
+                      onChange={(event) =>
+                        void run(() =>
+                          api(root + '/pages/' + page._id, scope, 'PATCH', {
+                            enabled: event.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={
+                      busy ||
+                      !forms.data?.some(
+                        (form) =>
+                          form.pageId === page._id && form.enabled && form.campaignConnectionId,
+                      )
+                    }
+                    onClick={() =>
+                      void run(async () => {
+                        await api(root + '/sync', scope, 'POST', { pageId: page._id })
+                        setSyncMessage('Meta lead sync queued for ' + page.name + '.')
+                      })
+                    }
+                  >
+                    Sync Meta leads
+                  </button>
+                  <button type="button" className="button" onClick={() => setRemovePage(page)}>
+                    Remove Page
+                  </button>
+                  <small>
+                    {forms.data?.some((form) => form.pageId === page._id && form.enabled)
+                      ? 'Form enabled'
+                      : 'Enable a form'}
+                    {' - '}
+                    {forms.data?.some(
+                      (form) =>
+                        form.pageId === page._id && form.enabled && form.campaignConnectionId,
+                    )
+                      ? 'Campaign mapped'
+                      : 'Map a campaign'}
+                    {' - '}
+                    {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
+                    {' - Last lead '}
+                    {page.lastLeadAt
+                      ? new Date(page.lastLeadAt).toLocaleString()
+                      : 'not received yet'}
+                  </small>
+                  <small>
+                    {page.lastPollRecoveryAt && (
+                      <span>
+                        Polling recovered leads without webhooks. Check the Page subscription and
+                        app Live mode.{' '}
+                      </span>
+                    )}
+                    Last webhook{' '}
+                    {page.lastWebhookAt
+                      ? new Date(page.lastWebhookAt).toLocaleString()
+                      : 'unavailable'}
+                  </small>
+                </li>
+              ))}
+            </ul>
+            {forms.data?.length === 0 && <p>No lead forms are available.</p>}
+            <ul className="meta-list meta-forms">
+              {forms.data?.map((form) => (
+                <li key={form._id}>
+                  <label className="meta-setting">
+                    <span>
+                      {form.name}
+                      <small>Import leads</small>
+                    </span>
+                    <input
+                      className="meta-switch"
+                      role="switch"
+                      type="checkbox"
+                      checked={form.enabled}
+                      disabled={busy}
+                      onChange={(event) =>
+                        void run(() =>
+                          api(root + '/forms/' + form._id, scope, 'PATCH', {
+                            enabled: event.target.checked,
+                          }),
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="meta-field">
+                    Campaign
+                    <select
+                      value={form.campaignConnectionId ?? ''}
+                      disabled={busy}
+                      onChange={(event) =>
+                        void run(() =>
+                          api(root + '/forms/' + form._id, scope, 'PATCH', {
+                            campaignConnectionId: event.target.value || null,
+                          }),
+                        )
+                      }
+                    >
+                      <option value="">Unmapped</option>
+                      {campaigns
+                        .filter(
+                          (row) => row.kind === 'meta' || row._id === form.campaignConnectionId,
+                        )
+                        .map((row) => (
+                          <option key={row._id} value={row._id}>
+                            {row.campaignName || row.tabName}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <small>
+                    Last poll{' '}
+                    {form.lastPolledAt
+                      ? new Date(form.lastPolledAt).toLocaleString()
+                      : 'unavailable'}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          </section>
+          {manager && (
+            <section
+              className="meta-pane"
+              id={panelId + '-conversions'}
+              hidden={activeView !== 'conversions'}
+              aria-label="Conversions settings"
+            >
+              <div className="meta-section-heading">
+                <div>
+                  <h3>Stage events</h3>
+                  <p>Choose the Meta event for each CRM lead stage.</p>
+                </div>
+              </div>
+              <div className="meta-stage-list">
+                {mappings.isPending && <p role="status">Loading mappings…</p>}
+                {mappings.isError && <p role="alert">{mappings.error.message}</p>}
+                {mappings.data?.map((mapping) => (
+                  <form
+                    key={mapping.stage + mapping.eventName + mapping.enabled}
+                    className="form meta-stage-form"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      const values = new FormData(event.currentTarget)
+                      void run(() =>
+                        api(
+                          '/meta/stage-mappings/' + encodeURIComponent(mapping.stage),
+                          scope,
+                          'PATCH',
+                          {
+                            eventName: values.get('event'),
+                            enabled: values.has('enabled'),
+                          },
+                        ),
+                      )
+                    }}
+                  >
+                    <fieldset disabled={busy || mapping.stage === 'Follow-up'}>
+                      <legend>{mapping.stage}</legend>
+                      <label>
+                        Event name <input name="event" defaultValue={mapping.eventName} required />
+                      </label>
+                      <label className="meta-stage-enabled">
+                        <input type="checkbox" name="enabled" defaultChecked={mapping.enabled} />{' '}
+                        Enabled
+                      </label>
+                      <button className="button">Save mapping</button>
+                    </fieldset>
+                  </form>
+                ))}
+              </div>
+              <div className="meta-section-heading">
+                <div>
+                  <h3>Conversion datasets</h3>
+                </div>
+              </div>
+              <p>
+                Enter an Events Manager or system user token for this dataset. Upload events within
+                seven days of the recorded stage change.
+              </p>
+              <form className="form meta-dataset-form" onSubmit={saveDataset}>
+                <label>
+                  Dataset ID{' '}
+                  <input
+                    name="datasetId"
+                    list={datasetOptions}
+                    required
+                    inputMode="numeric"
+                    pattern="[0-9]+"
+                  />
+                </label>
+                <datalist id={datasetOptions}>
+                  {datasets.data?.map((dataset) => (
+                    <option key={dataset.datasetId} value={dataset.datasetId} />
+                  ))}
+                </datalist>
+                <label>
+                  Dataset access token{' '}
+                  <input type="password" name="token" required autoComplete="off" />
+                </label>
+                <Button size="compact" type="submit" className="button primary" disabled={busy}>
+                  Save dataset token
+                </Button>
+              </form>
+              <ul className="row-list">
+                {datasets.data?.map((dataset) => (
+                  <li key={dataset.datasetId}>
+                    Dataset {dataset.datasetId} ·{' '}
+                    {dataset.hasToken ? 'Token configured' : 'Token missing'}{' '}
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || !dataset.hasToken}
+                      onClick={() =>
+                        void run(async () => {
+                          const response = await apiRequest(
+                            root + '/datasets/' + dataset.datasetId + '/token',
+                            scope,
+                            'DELETE',
+                          )
+                          if (!response.ok) throw new Error('Could not clear the dataset token.')
+                        })
+                      }
+                    >
+                      Clear token
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <section
+            className="meta-pane"
+            id={panelId + '-activity'}
+            hidden={activeView !== 'activity'}
+            aria-label="Meta delivery activity"
+          >
+            <div className="meta-section-heading">
+              <div>
+                <h3>Delivery activity</h3>
+                <p>Review lead delivery and resolve failed events.</p>
+              </div>
+            </div>
+            <div className="meta-delivery-summary">
+              <p>Real-user webhooks require a Live Meta app. Email digests remain batched.</p>
+              <p>
+                <a
+                  href="https://developers.facebook.com/tools/lead-ads-testing/"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Meta Lead Ads Testing Tool <ArrowUpRight size={14} aria-hidden="true" />
+                </a>
+              </p>
+              {deliveryHealth.data && (
+                <>
+                  <p>Delivery {deliveryHealth.data.redis}</p>
+                  <LatencySummary label="Webhook latency" stats={deliveryHealth.data} />
+                  {deliveryHealth.data.poller && (
+                    <LatencySummary label="Poller latency" stats={deliveryHealth.data.poller} />
+                  )}
+                </>
+              )}
+            </div>
+            <h3>Conversion health</h3>
+            {health.isPending && <p role="status">Loading conversion activity…</p>}
+            {health.isError && <p role="alert">{health.error.message}</p>}
+            {health.data && (
+              <>
+                <dl className="meta-health-counts">
+                  {Object.entries(health.data.counts).map(([name, count]) => (
+                    <div key={name}>
+                      <dt>{name}</dt>
+                      <dd>{count}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {health.data.recent.length === 0 && <p>No failed or parked conversions.</p>}
+                <ul className="row-list">
+                  {health.data.recent.map((item) => (
+                    <li key={item._id}>
+                      {item.stage} · {item.errorClass?.replaceAll('_', ' ') ?? 'Delivery failed'}
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(() =>
+                            api('/meta/conversion-events/' + item._id + '/retry', scope, 'POST'),
+                          )
+                        }
+                      >
+                        Retry
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <h3>Failed lead intake</h3>
+            {failures.isPending && <p role="status">Loading intake failures…</p>}
+            {failures.data?.length === 0 && <p>No failed deliveries.</p>}
+            <ul className="row-list">
+              {failures.data?.map((row) => (
+                <li key={row._id}>
+                  Form {row.formId} · {row.errorClass?.replaceAll('_', ' ') ?? 'Intake failed'}{' '}
+                  <button
+                    className="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(() => api(root + '/failures/' + row._id + '/retry', scope, 'POST'))
+                    }
+                  >
+                    Retry
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
+      )}
+      {creatingCampaign && (
+        <Dialog title="Create Meta campaign" onClose={() => setCreatingCampaign(false)}>
+          <ActionForm
+            label="Create campaign"
+            onSave={async ({ campaignName }) => {
+              await api('/meta/campaigns', scope, 'POST', { campaignName })
+              await cache.invalidateQueries({ queryKey: ['workspace', scope, '/campaign-sheets'] })
+              setCreatingCampaign(false)
+            }}
+          >
+            <label>
+              Campaign name
+              <input name="campaignName" maxLength={160} required autoFocus />
+            </label>
+          </ActionForm>
+        </Dialog>
+      )}
+      {disconnect && (
+        <Dialog title="Disconnect Facebook?" onClose={() => setDisconnect(false)}>
+          <p>This connection will stop receiving leads. Existing leads stay in the CRM.</p>
+          <button className="button" disabled={busy} onClick={() => setDisconnect(false)}>
+            Cancel
+          </button>
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await api(root, scope, 'DELETE')
+                setDisconnect(false)
+              })
+            }
+          >
+            Disconnect Facebook
+          </button>
+        </Dialog>
+      )}
       {overview.data && (
-        <details>
-          <summary>Meta connections across workspaces</summary>
+        <details className="meta-disclosure">
+          <summary>
+            Meta connections across workspaces <ChevronDown size={16} aria-hidden="true" />
+          </summary>
           <LatencySummary
             label="Webhook latency across workspaces"
             stats={overview.data.delivery}
@@ -285,8 +934,10 @@ export function MetaLeadAds({
         </details>
       )}
       {overview.data && (
-        <details>
-          <summary>Recent Meta audit activity</summary>
+        <details className="meta-disclosure">
+          <summary>
+            Recent Meta audit activity <ChevronDown size={16} aria-hidden="true" />
+          </summary>
           <form
             className="toolbar"
             onSubmit={(event) => {
@@ -357,534 +1008,6 @@ export function MetaLeadAds({
             ))}
           </ul>
         </details>
-      )}
-      {selectionId && selectionId !== closedSelection && (
-        <MetaPagePicker
-          key={selectionId}
-          scope={scope}
-          selectionId={selectionId}
-          onFinish={(results) => {
-            setPageResults(results)
-            finishSelection()
-            void cache.invalidateQueries({ queryKey: ['workspace', scope] })
-          }}
-        />
-      )}
-      {pageResults.length > 0 && (
-        <ul aria-label="Page selection results" aria-live="polite">
-          {pageResults.map((page) => (
-            <li key={page.id}>
-              {page.name ?? page.id} - {page.message ?? pageLabels[page.status]}
-            </li>
-          ))}
-        </ul>
-      )}
-      {removePage && (
-        <Dialog title="Remove Facebook Page" onClose={() => setRemovePage(null)}>
-          <p>Remove {removePage.name}? Existing leads stay in the workspace.</p>
-          <button
-            type="button"
-            className="button"
-            disabled={busy}
-            onClick={() => setRemovePage(null)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="button primary"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await apiRequest(root + '/pages/' + removePage._id, scope, 'DELETE').then(
-                  async (response) => {
-                    if (!response.ok) throw new Error((await response.json()).error)
-                  },
-                )
-                setRemovePage(null)
-              })
-            }
-          >
-            Remove Page
-          </button>
-        </Dialog>
-      )}
-      {oauthMessages[status] && (
-        <p role="status">
-          {oauthMessages[status]} {oauthResult.data?.missingScopes.join(', ')}
-        </p>
-      )}
-      {syncMessage && <p role="status">{syncMessage}</p>}
-      {error && <p role="alert">{error}</p>}
-      {connections.isPending && <p role="status">Loading Facebook connections…</p>}
-      {connections.isError && (
-        <p role="alert">
-          {connections.error.message}{' '}
-          <button type="button" className="button" onClick={() => void connections.refetch()}>
-            Retry
-          </button>
-        </p>
-      )}
-      {connections.data?.configured === false && (
-        <>
-          <p role="status">
-            {manager
-              ? 'Meta setup is required. Configure the Meta app and OAuth callback on the CRM backend, then restart the API.'
-              : 'Meta setup is required. Ask your CRM administrator to configure the Meta integration.'}
-          </p>
-          <div className="toolbar">
-            <button type="button" className="button primary" disabled>
-              Connect Facebook
-            </button>
-            <button
-              type="button"
-              className="button"
-              disabled={connections.isFetching}
-              onClick={() => void connections.refetch()}
-            >
-              Check configuration
-            </button>
-          </div>
-        </>
-      )}
-      {connectionRows && (
-        <div className="toolbar">
-          <button className="button primary" disabled={busy} onClick={() => connect()}>
-            Connect Facebook
-          </button>
-          {!connection ? (
-            <p>No Facebook connections.</p>
-          ) : (
-            <>
-              <label>
-                Connection{' '}
-                <select
-                  value={connection._id}
-                  onChange={(event) => setSelection(event.target.value)}
-                >
-                  {connectionRows.map((row) => (
-                    <option value={row._id} key={row._id}>
-                      Facebook account {row.fbUserId}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <span role="status" className="meta-connection-status">
-                {connection.status !== 'active' || connection.health === 'invalid'
-                  ? 'Reconnect needed'
-                  : connection.health === 'expiring'
-                    ? 'Expiring'
-                    : 'Valid'}
-              </span>
-              <button
-                className="button"
-                disabled={busy}
-                onClick={() => connect(connection.clientId)}
-              >
-                Reconnect
-              </button>
-              <button className="button" disabled={busy} onClick={() => setDisconnect(true)}>
-                Disconnect
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {connection && (
-        <>
-          <p>Real-user webhooks require a Live Meta app. Email digests remain batched.</p>
-          <p>
-            <a
-              href="https://developers.facebook.com/tools/lead-ads-testing/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Meta Lead Ads Testing Tool
-            </a>
-          </p>
-          {deliveryHealth.data && (
-            <>
-              <p>Delivery {deliveryHealth.data.redis}</p>
-              <LatencySummary label="Webhook latency" stats={deliveryHealth.data} />
-              {deliveryHealth.data.poller && (
-                <LatencySummary label="Poller latency" stats={deliveryHealth.data.poller} />
-              )}
-            </>
-          )}
-          <h3>Pages and forms</h3>
-          <p>The first automatic poll checks the last 15 minutes.</p>
-          <div className="toolbar">
-            <button className="button" disabled={busy} onClick={() => connect(connection.clientId)}>
-              Add Facebook Pages
-            </button>
-            {manager && (
-              <button className="button" onClick={() => setCreatingCampaign(true)}>
-                Create Meta campaign
-              </button>
-            )}
-            <button
-              className="button"
-              disabled={
-                busy || !forms.data?.some((form) => form.enabled && form.campaignConnectionId)
-              }
-              onClick={() =>
-                void run(async () => {
-                  await api(root + '/sync', scope, 'POST')
-                  setSyncMessage('Meta lead import queued. Check Leads when it finishes.')
-                })
-              }
-            >
-              Sync Meta leads
-            </button>
-          </div>
-          {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
-            query.isError ? (
-              <p role="alert" key={index}>
-                {query.error.message}
-              </p>
-            ) : null,
-          )}
-          {crmAdmin && (
-            <details>
-              <summary>Backfill past Meta leads</summary>
-              <form
-                className="toolbar"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  const data = new FormData(event.currentTarget)
-                  void run(async () => {
-                    await api(root + '/backfill', scope, 'POST', {
-                      from: new Date(String(data.get('from'))).toISOString(),
-                      to: new Date(String(data.get('to'))).toISOString(),
-                    })
-                    setSyncMessage('Meta backfill queued.')
-                  })
-                }}
-              >
-                <label>
-                  From
-                  <input name="from" type="datetime-local" required />
-                </label>
-                <label>
-                  To
-                  <input name="to" type="datetime-local" required />
-                </label>
-                <button className="button" disabled={busy}>
-                  Queue backfill
-                </button>
-              </form>
-              <small>Choose a past date range of up to 30 days.</small>
-            </details>
-          )}
-          {(pages.isPending || forms.isPending) && <p role="status">Loading Pages and forms…</p>}
-          {pages.data?.length === 0 && <p>No Pages are available for this connection.</p>}
-          <ul className="row-list">
-            {pages.data?.map((page) => (
-              <li key={page._id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={page.webhookSubscribed}
-                    disabled={busy}
-                    onChange={(event) =>
-                      void run(() =>
-                        api(root + '/pages/' + page._id, scope, 'PATCH', {
-                          enabled: event.target.checked,
-                        }),
-                      )
-                    }
-                  />{' '}
-                  {page.name}
-                </label>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={
-                    busy ||
-                    !forms.data?.some(
-                      (form) =>
-                        form.pageId === page._id && form.enabled && form.campaignConnectionId,
-                    )
-                  }
-                  onClick={() =>
-                    void run(async () => {
-                      await api(root + '/sync', scope, 'POST', { pageId: page._id })
-                      setSyncMessage('Meta lead sync queued for ' + page.name + '.')
-                    })
-                  }
-                >
-                  Sync Meta leads
-                </button>
-                <button type="button" className="button" onClick={() => setRemovePage(page)}>
-                  Remove Page
-                </button>
-                <small>
-                  {forms.data?.some((form) => form.pageId === page._id && form.enabled)
-                    ? 'Form enabled'
-                    : 'Enable a form'}
-                  {' - '}
-                  {forms.data?.some(
-                    (form) => form.pageId === page._id && form.enabled && form.campaignConnectionId,
-                  )
-                    ? 'Campaign mapped'
-                    : 'Map a campaign'}
-                  {' - '}
-                  {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
-                  {' - Last lead '}
-                  {page.lastLeadAt
-                    ? new Date(page.lastLeadAt).toLocaleString()
-                    : 'not received yet'}
-                </small>
-                <small>
-                  {page.lastPollRecoveryAt && (
-                    <span>
-                      Polling recovered leads without webhooks. Check the Page subscription and app
-                      Live mode.{' '}
-                    </span>
-                  )}
-                  Last webhook{' '}
-                  {page.lastWebhookAt
-                    ? new Date(page.lastWebhookAt).toLocaleString()
-                    : 'unavailable'}
-                </small>
-              </li>
-            ))}
-          </ul>
-          {forms.data?.length === 0 && <p>No lead forms are available.</p>}
-          <ul className="row-list">
-            {forms.data?.map((form) => (
-              <li key={form._id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={form.enabled}
-                    disabled={busy}
-                    onChange={(event) =>
-                      void run(() =>
-                        api(root + '/forms/' + form._id, scope, 'PATCH', {
-                          enabled: event.target.checked,
-                        }),
-                      )
-                    }
-                  />{' '}
-                  {form.name}
-                </label>
-                <label>
-                  Campaign{' '}
-                  <select
-                    value={form.campaignConnectionId ?? ''}
-                    disabled={busy}
-                    onChange={(event) =>
-                      void run(() =>
-                        api(root + '/forms/' + form._id, scope, 'PATCH', {
-                          campaignConnectionId: event.target.value || null,
-                        }),
-                      )
-                    }
-                  >
-                    <option value="">Unmapped</option>
-                    {campaigns
-                      .filter((row) => row.kind === 'meta' || row._id === form.campaignConnectionId)
-                      .map((row) => (
-                        <option key={row._id} value={row._id}>
-                          {row.campaignName || row.tabName}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <small>
-                  Last poll{' '}
-                  {form.lastPolledAt ? new Date(form.lastPolledAt).toLocaleString() : 'unavailable'}
-                </small>
-              </li>
-            ))}
-          </ul>
-          {manager && (
-            <>
-              <h3>Stage events</h3>
-              {mappings.isPending && <p role="status">Loading mappings…</p>}
-              {mappings.isError && <p role="alert">{mappings.error.message}</p>}
-              {mappings.data?.map((mapping) => (
-                <form
-                  key={mapping.stage + mapping.eventName + mapping.enabled}
-                  className="form meta-stage-form"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    const values = new FormData(event.currentTarget)
-                    void run(() =>
-                      api(
-                        '/meta/stage-mappings/' + encodeURIComponent(mapping.stage),
-                        scope,
-                        'PATCH',
-                        {
-                          eventName: values.get('event'),
-                          enabled: values.has('enabled'),
-                        },
-                      ),
-                    )
-                  }}
-                >
-                  <fieldset disabled={busy || mapping.stage === 'Follow-up'}>
-                    <legend>{mapping.stage}</legend>
-                    <label>
-                      Event name <input name="event" defaultValue={mapping.eventName} required />
-                    </label>
-                    <label className="meta-stage-enabled">
-                      <input type="checkbox" name="enabled" defaultChecked={mapping.enabled} />{' '}
-                      Enabled
-                    </label>
-                    <button className="button">Save mapping</button>
-                  </fieldset>
-                </form>
-              ))}
-              <h3>Conversion datasets</h3>
-              <p>
-                Enter an Events Manager or system user token for this dataset. Upload events within
-                seven days of the recorded stage change.
-              </p>
-              <form className="form" onSubmit={saveDataset}>
-                <label>
-                  Dataset ID{' '}
-                  <input
-                    name="datasetId"
-                    list={datasetOptions}
-                    required
-                    inputMode="numeric"
-                    pattern="[0-9]+"
-                  />
-                </label>
-                <datalist id={datasetOptions}>
-                  {datasets.data?.map((dataset) => (
-                    <option key={dataset.datasetId} value={dataset.datasetId} />
-                  ))}
-                </datalist>
-                <label>
-                  Dataset access token{' '}
-                  <input type="password" name="token" required autoComplete="off" />
-                </label>
-                <button className="button" disabled={busy}>
-                  Save dataset token
-                </button>
-              </form>
-              <ul className="row-list">
-                {datasets.data?.map((dataset) => (
-                  <li key={dataset.datasetId}>
-                    Dataset {dataset.datasetId} ·{' '}
-                    {dataset.hasToken ? 'Token configured' : 'Token missing'}{' '}
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={busy || !dataset.hasToken}
-                      onClick={() =>
-                        void run(async () => {
-                          const response = await apiRequest(
-                            root + '/datasets/' + dataset.datasetId + '/token',
-                            scope,
-                            'DELETE',
-                          )
-                          if (!response.ok) throw new Error('Could not clear the dataset token.')
-                        })
-                      }
-                    >
-                      Clear token
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <h3>Conversion health</h3>
-          {health.isPending && <p role="status">Loading conversion activity…</p>}
-          {health.isError && <p role="alert">{health.error.message}</p>}
-          {health.data && (
-            <>
-              <dl className="meta-health-counts">
-                {Object.entries(health.data.counts).map(([name, count]) => (
-                  <div key={name}>
-                    <dt>{name}</dt>
-                    <dd>{count}</dd>
-                  </div>
-                ))}
-              </dl>
-              {health.data.recent.length === 0 && <p>No failed or parked conversions.</p>}
-              <ul className="row-list">
-                {health.data.recent.map((item) => (
-                  <li key={item._id}>
-                    {item.stage} · {item.errorClass?.replaceAll('_', ' ') ?? 'Delivery failed'}
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(() =>
-                          api('/meta/conversion-events/' + item._id + '/retry', scope, 'POST'),
-                        )
-                      }
-                    >
-                      Retry
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <h3>Failed lead intake</h3>
-          {failures.isPending && <p role="status">Loading intake failures…</p>}
-          {failures.data?.length === 0 && <p>No failed deliveries.</p>}
-          <ul className="row-list">
-            {failures.data?.map((row) => (
-              <li key={row._id}>
-                Form {row.formId} · {row.errorClass?.replaceAll('_', ' ') ?? 'Intake failed'}{' '}
-                <button
-                  className="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => api(root + '/failures/' + row._id + '/retry', scope, 'POST'))
-                  }
-                >
-                  Retry
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {creatingCampaign && (
-        <Dialog title="Create Meta campaign" onClose={() => setCreatingCampaign(false)}>
-          <ActionForm
-            label="Create campaign"
-            onSave={async ({ campaignName }) => {
-              await api('/meta/campaigns', scope, 'POST', { campaignName })
-              await cache.invalidateQueries({ queryKey: ['workspace', scope, '/campaign-sheets'] })
-              setCreatingCampaign(false)
-            }}
-          >
-            <label>
-              Campaign name
-              <input name="campaignName" maxLength={160} required autoFocus />
-            </label>
-          </ActionForm>
-        </Dialog>
-      )}
-      {disconnect && (
-        <Dialog title="Disconnect Facebook?" onClose={() => setDisconnect(false)}>
-          <p>This connection will stop receiving leads. Existing leads stay in the CRM.</p>
-          <button className="button" disabled={busy} onClick={() => setDisconnect(false)}>
-            Cancel
-          </button>
-          <button
-            className="button"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await api(root, scope, 'DELETE')
-                setDisconnect(false)
-              })
-            }
-          >
-            Disconnect Facebook
-          </button>
-        </Dialog>
       )}
     </section>
   )
@@ -1009,13 +1132,14 @@ function MetaPagePicker({
       <button className="button" disabled={busy} onClick={() => void finish(false)}>
         Cancel
       </button>
-      <button
+      <Button
+        size="compact"
         className="button primary"
         disabled={busy || !selected.length}
         onClick={() => void finish(true)}
       >
         {confirmMove ? 'Confirm Page move' : 'Confirm Pages'}
-      </button>
+      </Button>
     </Dialog>
   )
 }

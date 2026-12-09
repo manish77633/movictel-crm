@@ -11,6 +11,11 @@
   --landing-success: #2cb648;
   --landing-danger: #e63f5e;
   --landing-dark-card: linear-gradient(180deg, var(--landing-navy), var(--landing-blue));
+  --landing-button-glow: radial-gradient(
+    60% 90% at 50% -10%,
+    rgb(52 84 245 / var(--button-glow-opacity, 95%)),
+    transparent 70%
+  );
   --landing-dark-button: linear-gradient(180deg, #3a3d48 0%, #232427 50%, #1b1b1b 100%);
   --landing-radius-card: 40px;
   --landing-radius-inner: 24px;
@@ -106,7 +111,7 @@
     var(--landing-surface);
 }
 
-.crm-landing-theme .crm-landing-button {
+:is(.crm-landing-button, .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))) {
   --mx: 50%;
   position: relative;
   isolation: isolate;
@@ -129,7 +134,10 @@
   translate: var(--magnet-x, 0px) var(--magnet-y, 0px);
 }
 
-.crm-landing-theme .crm-landing-button[data-variant='primary-dark'] {
+:is(
+  .crm-landing-button[data-variant='primary-dark'],
+  .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+) {
   color: white;
   border-color: #0b0b0b;
   background: var(--landing-dark-button);
@@ -137,13 +145,49 @@
   text-shadow: 0 1px 0 rgb(0 0 0 / 40%);
 }
 
-.crm-landing-button[data-variant='primary-dark']::after {
+:is(
+  .crm-landing-button[data-variant='primary-dark'],
+  .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+)::after {
   content: '';
   position: absolute;
   inset: 0;
   border: 2px solid rgb(255 255 255 / 14%);
   border-radius: inherit;
   pointer-events: none;
+}
+
+/* Keep CTA labels and icons white above the pointer-driven glow. */
+.crm-landing-button[data-variant='primary-dark']:is(:hover, :focus-visible, :active),
+.crm-landing-button[data-variant='primary-dark'] .crm-button-content {
+  color: #fff;
+}
+
+.crm-landing-button[data-variant='primary-dark'] :where(svg) {
+  color: inherit;
+}
+
+.crm-landing-button[data-size='compact'] {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.crm-landing-button[data-size='large'] {
+  min-height: 52px;
+  padding: 14px 28px;
+  font-size: 17px;
+}
+
+/* Workspace actions use the resting glow without needing pointer-tracking markup. */
+.crm-workspace-theme .button.primary:where(:not(.crm-landing-button)) {
+  --button-glow-opacity: 68.4%;
+  background-image: var(--landing-button-glow), var(--landing-dark-button);
+}
+
+@media (hover: hover) {
+  .crm-workspace-theme .button.primary:where(:not(.crm-landing-button)):hover:not(:disabled) {
+    --button-glow-opacity: 95%;
+  }
 }
 
 .crm-landing-theme .crm-landing-button[data-variant='secondary-grey'] {
@@ -177,7 +221,7 @@
 .crm-button-glow {
   position: absolute;
   inset: 1px;
-  background: radial-gradient(60% 90% at 50% -10%, rgb(52 84 245 / 95%), transparent 70%);
+  background: var(--landing-button-glow);
   opacity: 0.72;
   transform: translateX(calc(var(--mx) - 50%));
   transition:
@@ -185,7 +229,10 @@
     transform 0.25s ease-out;
   pointer-events: none;
 }
-.crm-landing-button[data-variant='primary-dark']::before {
+:is(
+  .crm-landing-button[data-variant='primary-dark'],
+  .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+)::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -200,27 +247,38 @@
 .crm-landing-theme .crm-landing-button:focus-visible {
   outline-offset: 2px;
 }
-.crm-landing-theme .crm-landing-button[data-variant='primary-dark']:active {
+:is(
+    .crm-landing-button[data-variant='primary-dark'],
+    .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+  ):not(:disabled):active {
   box-shadow: 0 4px 11px -5px rgb(0 0 0 / 35%);
 }
 @media (hover: hover) {
-  .crm-landing-button:not(:disabled):hover {
+  :is(
+      .crm-landing-button,
+      .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+    ):not(:disabled):hover {
     transform: translateY(-1px);
   }
-  .crm-landing-button:hover .crm-button-glow {
+  .crm-landing-button:not(:disabled):hover .crm-button-glow {
     opacity: 1;
   }
-  .crm-landing-button:hover .crm-button-arrow {
+  .crm-landing-button:not(:disabled):hover .crm-button-arrow {
     transform: translateX(3px);
   }
-  .crm-landing-button[data-variant='primary-dark']:hover::before {
+  :is(
+      .crm-landing-button[data-variant='primary-dark'],
+      .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+    ):not(:disabled):hover::before {
     animation: crm-button-sheen 0.52s ease-out both;
   }
   .crm-landing-theme .crm-landing-button[data-variant='secondary-grey']:hover {
     background: #ebebeb;
   }
 }
-.crm-landing-theme .crm-landing-button:not(:disabled):active {
+:is(.crm-landing-button, .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))):not(
+    :disabled
+  ):active {
   transform: scale(0.98);
 }
 @keyframes crm-button-sheen {
@@ -229,14 +287,18 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .crm-landing-theme .crm-landing-button,
+  .crm-landing-button,
+  .crm-workspace-theme .button.primary:where(:not(.crm-landing-button)),
   .crm-landing-button .crm-button-arrow,
   .crm-landing-button .crm-button-glow {
     transform: none !important;
     translate: none !important;
     transition: none;
   }
-  .crm-landing-button[data-variant='primary-dark']:hover::before {
+  :is(
+      .crm-landing-button[data-variant='primary-dark'],
+      .crm-workspace-theme .button.primary:where(:not(.crm-landing-button))
+    ):not(:disabled):hover::before {
     animation: none;
   }
 }

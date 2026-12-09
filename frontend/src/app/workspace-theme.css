@@ -11,7 +11,6 @@
   --shadow: 0 2px 4px #17181d08, 0 10px 22px -12px #17181d25;
   --shadow-raised: 0 3px 6px #17181d0b, 0 14px 29px -12px #17181d2b;
   --brand-fill: linear-gradient(180deg, #27375e, var(--landing-navy));
-  --workspace-night-hover: linear-gradient(180deg, #344976, #18274e);
   --canvas: var(--wash);
   --workspace-heading-size: clamp(1.45rem, 2.05vw, 1.95rem);
   color: var(--ink);
@@ -172,30 +171,19 @@
   border-color: var(--line);
 }
 
-.crm-workspace-theme :is(.button, .icon-button, .lead-filter-control) {
+.crm-workspace-theme :is(.icon-button, .lead-filter-control) {
   border-radius: 10px;
   font-weight: 560;
 }
 
-.crm-workspace-theme :is(.button, .icon-button, .lead-filter-control):hover:not(:disabled) {
+.crm-workspace-theme .button:not(.primary) {
+  border-radius: var(--landing-radius-pill);
+  font-weight: 560;
+}
+
+.crm-workspace-theme
+  :is(.button:not(.primary), .icon-button, .lead-filter-control):hover:not(:disabled) {
   border-color: #d2d3d8;
-}
-
-.crm-workspace-theme .button.primary {
-  border-color: var(--landing-navy);
-  background: var(--brand-fill);
-  color: white;
-  box-shadow:
-    inset 0 1px #ffffff32,
-    0 6px 14px -7px #0c153e80;
-}
-
-.crm-workspace-theme .button.primary:hover:not(:disabled) {
-  border-color: var(--landing-navy);
-  background: var(--workspace-night-hover);
-  box-shadow:
-    inset 0 1px #ffffff39,
-    0 8px 16px -7px #0c153e85;
 }
 
 .crm-workspace-theme .text-button {
@@ -469,5 +457,74 @@
 
   .crm-workspace-theme :is(.sidebar, .mobile-tabs) {
     background: var(--paper);
+  }
+}
+
+/* Keep native input semantics for all CRM selection and switch controls. */
+.crm-workspace-theme input[type='checkbox'] {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  padding: 0;
+  vertical-align: middle;
+  border: 1.5px solid #899ab3;
+  border-radius: 0.31rem;
+  background: #fff;
+  cursor: pointer;
+}
+
+.crm-workspace-theme input[type='checkbox']:is(:checked, :indeterminate) {
+  border-color: #203963;
+  background-color: #203963;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 0.84rem;
+}
+
+.crm-workspace-theme input[type='checkbox']:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8 3 3 6-6' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.crm-workspace-theme input[type='checkbox']:indeterminate {
+  background-image: linear-gradient(#fff, #fff);
+  background-size: 0.56rem 0.125rem;
+}
+
+.crm-workspace-theme input[type='checkbox']:focus-visible,
+.crm-workspace-theme .meta-panel-nav button:focus-visible {
+  outline: 2px solid #2763bc;
+  outline-offset: 3px;
+}
+
+.crm-workspace-theme input[type='checkbox']:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crm-workspace-theme input[type='checkbox'].meta-switch {
+  width: 2.38rem;
+  height: 1.42rem;
+  border-color: #9baac0;
+  border-radius: 999px;
+  background: radial-gradient(circle, #7184a1 0 0.45rem, transparent 0.47rem) 0.09rem center / 1rem
+    1rem no-repeat #e8edf5;
+}
+
+.crm-workspace-theme input[type='checkbox'].meta-switch:checked {
+  border-color: #203963;
+  background: radial-gradient(circle, #fff 0 0.45rem, transparent 0.47rem) calc(100% - 0.09rem)
+    center / 1rem 1rem no-repeat #203963;
+}
+
+@media (forced-colors: active) {
+  .crm-workspace-theme input[type='checkbox']:is(:checked, :indeterminate),
+  .crm-workspace-theme input[type='checkbox'],
+  .crm-workspace-theme input[type='checkbox'].meta-switch {
+    appearance: auto;
+    width: 1.15rem;
+    height: 1.15rem;
+    background: none;
   }
 }
