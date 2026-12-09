@@ -1,7 +1,7 @@
 'use client'
 import { Button } from './landing/button'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowLeft, Inbox, X, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Inbox, PanelsTopLeft, X, type LucideIcon } from 'lucide-react'
 import { stages, type Lead } from '../lib/demo'
 export function Dialog({
   title,
@@ -27,7 +27,9 @@ export function Dialog({
     <dialog
       ref={node}
       className={
-        [className, mobilePageTitle && 'mobile-page-dialog'].filter(Boolean).join(' ') || undefined
+        ['crm-dialog', className, mobilePageTitle && 'mobile-page-dialog']
+          .filter(Boolean)
+          .join(' ') || undefined
       }
       aria-labelledby={titleId}
       onCancel={(event) => {
@@ -49,6 +51,11 @@ export function Dialog({
               <button className="icon-button mobile-page-back" aria-label="Back" onClick={onClose}>
                 <ArrowLeft size={21} aria-hidden="true" />
               </button>
+            )}
+            {!mobilePageTitle && (
+              <span className="crm-dialog-icon">
+                <PanelsTopLeft size={18} aria-hidden="true" />
+              </span>
             )}
             <h2 id={titleId}>
               {mobilePageTitle ? (

@@ -116,6 +116,7 @@ export const Lead = collection(
     metaCreatedAt: Date,
     metaWebhookReceivedAt: Date,
     metaSavedAt: Date,
+    legacyMetaAlertedAt: Date,
     metaIntakeSource: { type: String, enum: ['webhook', 'poller', 'backfill'] },
     metaFormId: String,
     metaConnectionId: String,

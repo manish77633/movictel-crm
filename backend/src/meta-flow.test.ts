@@ -55,6 +55,7 @@ test(
       SheetConnection,
       WebhookEvent,
       Notification,
+      LeadDigest,
       Lead,
       Note,
       FacebookPage,
@@ -285,7 +286,7 @@ test(
         }
         if (path === '907' && unavailableLeadFetches++ < 4)
           return Response.json({ error: { code: 100, error_subcode: 33 } }, { status: 404 })
-        if (['905', '906', '907', '908', '909'].includes(path))
+        if (['905', '906', '907', '908', '909', '910'].includes(path))
           return json({
             id: path,
             form_id: '20',
@@ -1076,6 +1077,52 @@ test(
       assert.equal(imported?.metaClientId, clientA.memberId)
       assert.equal((await request('/leads/' + imported?._id, clientB)).status, 404)
 
+      await t.test(
+        'Promoted Meta lead appears in the client notification feed and queues one eligible digest',
+        async () => {
+          const legacy = await Lead.create({
+            workspaceId: workspace,
+            source: 'Facebook',
+            externalId: '910',
+            pageId: '10',
+            formId: '20',
+            name: 'Previously stored Meta lead',
+          })
+          try {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              assert.equal(
+                await importMetaLead(workspace, {
+                  pageId: '10',
+                  formId: '20',
+                  leadId: '910',
+                  metaPageId: String(page._id),
+                }),
+                'processed',
+              )
+            }
+            const batchId = 'meta:' + workspace + ':910'
+            const response = await request('/notifications?category=new-leads', clientA)
+            assert.equal(response.status, 200)
+            const { rows } = await response.json()
+            assert.equal(
+              rows.filter((row: { batchId?: string }) => row.batchId === batchId).length,
+              1,
+            )
+            const forbidden = await (
+              await request('/notifications?category=new-leads', clientB)
+            ).json()
+            assert.ok(!forbidden.rows.some((row: { batchId?: string }) => row.batchId === batchId))
+            const digests = await LeadDigest.find({ workspaceId: workspace, batchId }).lean()
+            assert.equal(digests.length, 1)
+            assert.equal(digests[0].userId, clientA.userId)
+            assert.deepEqual(digests[0].leadIds, [String(legacy._id)])
+            assert.equal(digests[0].status, 'pending')
+            assert.ok(digests[0].availableAt && digests[0].availableAt <= new Date())
+          } finally {
+            await Lead.deleteOne({ _id: legacy._id })
+          }
+        },
+      )
       await t.test('Historical sync rejects other tenants before queuing an import', async () => {
         for (const account of [clientB, foreign])
           assert.equal((await request(root + '/sync', account, 'POST')).status, 404)

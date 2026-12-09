@@ -1,5 +1,13 @@
 import { Button } from './landing/button'
-import { Activity, ArrowUpRight, ChevronDown, Link2, SlidersHorizontal } from 'lucide-react'
+import {
+  Activity,
+  ArrowUpRight,
+  ChevronDown,
+  Link2,
+  Megaphone,
+  RefreshCw,
+  SlidersHorizontal,
+} from 'lucide-react'
 import { SiMeta } from 'react-icons/si'
 import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -430,20 +438,26 @@ export function MetaLeadAds({
               </div>
             </div>
             <div className="meta-actions meta-setup-actions">
-              <button
-                className="button"
+              <Button
+                size="compact"
+                className="button primary"
                 disabled={busy}
                 onClick={() => connect(connection.clientId)}
               >
-                Add Facebook Pages
-              </button>
+                <SiMeta size={16} aria-hidden="true" /> Add Facebook Pages
+              </Button>
               {manager && (
-                <button className="button" onClick={() => setCreatingCampaign(true)}>
-                  Create Meta campaign
+                <button
+                  type="button"
+                  className="button meta-action-secondary"
+                  onClick={() => setCreatingCampaign(true)}
+                >
+                  <Megaphone size={16} aria-hidden="true" /> Create Meta campaign
                 </button>
               )}
               <button
-                className="button"
+                type="button"
+                className="button meta-action-secondary"
                 disabled={
                   busy || !forms.data?.some((form) => form.enabled && form.campaignConnectionId)
                 }
@@ -454,7 +468,7 @@ export function MetaLeadAds({
                   })
                 }
               >
-                Sync Meta leads
+                <RefreshCw size={16} aria-hidden="true" /> Sync Meta leads
               </button>
             </div>
             {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
@@ -470,7 +484,7 @@ export function MetaLeadAds({
                   Backfill past Meta leads <ChevronDown size={16} aria-hidden="true" />
                 </summary>
                 <form
-                  className="toolbar"
+                  className="meta-date-form"
                   onSubmit={(event) => {
                     event.preventDefault()
                     const data = new FormData(event.currentTarget)
@@ -540,41 +554,61 @@ export function MetaLeadAds({
                       })
                     }
                   >
-                    Sync Meta leads
+                    <RefreshCw size={15} aria-hidden="true" /> Sync Meta leads
                   </button>
                   <button type="button" className="button" onClick={() => setRemovePage(page)}>
                     Remove Page
                   </button>
-                  <small>
-                    {forms.data?.some((form) => form.pageId === page._id && form.enabled)
-                      ? 'Form enabled'
-                      : 'Enable a form'}
-                    {' - '}
-                    {forms.data?.some(
-                      (form) =>
-                        form.pageId === page._id && form.enabled && form.campaignConnectionId,
-                    )
-                      ? 'Campaign mapped'
-                      : 'Map a campaign'}
-                    {' - '}
-                    {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
-                    {' - Last lead '}
-                    {page.lastLeadAt
-                      ? new Date(page.lastLeadAt).toLocaleString()
-                      : 'not received yet'}
-                  </small>
-                  <small>
-                    {page.lastPollRecoveryAt && (
-                      <span>
-                        Polling recovered leads without webhooks. Check the Page subscription and
-                        app Live mode.{' '}
-                      </span>
-                    )}
-                    Last webhook{' '}
-                    {page.lastWebhookAt
-                      ? new Date(page.lastWebhookAt).toLocaleString()
-                      : 'unavailable'}
-                  </small>
+                  <div className="meta-page-checks">
+                    <span>
+                      {forms.data?.some((form) => form.pageId === page._id && form.enabled)
+                        ? 'Form enabled'
+                        : 'Form disabled'}
+                    </span>
+                    <span>
+                      {forms.data?.some(
+                        (form) =>
+                          form.pageId === page._id && form.enabled && form.campaignConnectionId,
+                      )
+                        ? 'Campaign mapped'
+                        : 'Campaign unmapped'}
+                    </span>
+                    <span data-active={page.webhookSubscribed}>
+                      {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
+                    </span>
+                  </div>
+                  <dl className="meta-page-dates">
+                    <div>
+                      <dt>Last lead</dt>
+                      <dd>
+                        {page.lastLeadAt ? (
+                          <time dateTime={page.lastLeadAt}>
+                            {new Date(page.lastLeadAt).toLocaleString()}
+                          </time>
+                        ) : (
+                          'None yet'
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Last webhook</dt>
+                      <dd>
+                        {page.lastWebhookAt ? (
+                          <time dateTime={page.lastWebhookAt}>
+                            {new Date(page.lastWebhookAt).toLocaleString()}
+                          </time>
+                        ) : (
+                          'None yet'
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                  {page.lastPollRecoveryAt && (
+                    <small>
+                      Polling recovered leads without webhooks. Check the Page subscription and app
+                      Live mode.
+                    </small>
+                  )}
                 </li>
               ))}
             </ul>
@@ -908,7 +942,7 @@ export function MetaLeadAds({
               Next workspaces
             </button>
           </div>
-          <ul className="row-list">
+          <ul className="meta-list meta-overview-rows">
             {overview.data.connections.map((row) => (
               <li key={row._id}>
                 <strong>
@@ -939,7 +973,7 @@ export function MetaLeadAds({
             Recent Meta audit activity <ChevronDown size={16} aria-hidden="true" />
           </summary>
           <form
-            className="toolbar"
+            className="meta-date-form meta-audit-controls"
             onSubmit={(event) => {
               event.preventDefault()
               const fields = new FormData(event.currentTarget)
@@ -991,19 +1025,33 @@ export function MetaLeadAds({
           {(auditError || audit.error) && <p role="alert">{auditError || audit.error?.message}</p>}
           {audit.data?.truncated && <p>Showing the first 100 matching audit entries.</p>}
 
-          <ul className="row-list">
+          <ul className="meta-list meta-audit-rows">
             {(auditQuery ? (audit.data?.rows ?? []) : overview.data.audit).map((entry) => (
               <li key={entry._id}>
-                <strong>{entry.action}</strong>
-                <span>
-                  {overview.data?.workspaces.find((row) => row._id === entry.workspaceId)?.name ??
-                    entry.workspaceId}
-                </span>
-                <span>
-                  User {entry.actorId}
-                  {entry.target && ' / Page ' + entry.target}
-                </span>
-                <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
+                <div>
+                  <small>Action</small>
+                  <strong>{entry.action}</strong>
+                </div>
+                <div>
+                  <small>Workspace</small>
+                  <span>
+                    {overview.data?.workspaces.find((row) => row._id === entry.workspaceId)?.name ??
+                      entry.workspaceId}
+                  </span>
+                </div>
+                <div>
+                  <small>Actor{entry.target ? ' and Page' : ''}</small>
+                  <span>
+                    {entry.actorId}
+                    {entry.target && ' / ' + entry.target}
+                  </span>
+                </div>
+                <div>
+                  <small>Time</small>
+                  <time dateTime={entry.createdAt}>
+                    {new Date(entry.createdAt).toLocaleString()}
+                  </time>
+                </div>
               </li>
             ))}
           </ul>

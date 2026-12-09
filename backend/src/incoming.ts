@@ -1,4 +1,5 @@
 import { transaction } from './database.js'
+import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
 import { clientAssignees } from './client-assignment.js'
 import { z } from 'zod'
 import {
@@ -46,6 +47,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     (fetched.field_data || []).map((item) => [item.name, item.values]),
   )
   const source = fetched.platform === 'ig' ? 'Instagram' : 'Facebook'
+  const batchId = 'meta:' + workspaceId + ':' + leadId
   const consentAllowed =
     env.META_OPT_IN_FORM_ID === formId &&
     !!env.META_OPT_IN_FIELD &&
@@ -66,6 +68,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
           pageId,
           formId,
           campaign: fetched.campaign_name,
+          legacyMetaAlertedAt: new Date(),
           status: 'New',
           consent,
           consentAt: consent === 'granted' ? new Date() : undefined,
@@ -75,9 +78,20 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
       ],
       { session },
     )
+    await queueLeadAlerts(
+      workspaceId,
+      batchId,
+      undefined,
+      undefined,
+      fetched.campaign_name || source,
+      'Lead form',
+      [{ id: String(created._id), name: created.name || 'Lead', assignedTo }],
+      session,
+    )
     return created
   })
   if (!row) return
+  await releaseLeadDigests(batchId)
   await Activity.updateOne(
     { workspaceId, eventKey },
     {

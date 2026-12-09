@@ -831,7 +831,9 @@ function WorkspaceContent() {
                 }
                 onClick={() => navigate(name)}
               >
-                <Icon size={17} />
+                <span className="workspace-nav-icon">
+                  <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                </span>
                 <span>{name === 'Support' && !adminPanel ? 'Report an issue' : name}</span>
                 {name === 'Support' && supportCount > 0 && (
                   <span
@@ -988,29 +990,29 @@ function WorkspaceContent() {
                 aria-label="Campaign filters"
                 data-overview-filters={polishedOverview || undefined}
               >
-                <label>
-                  <span>
-                    <Sheet size={16} /> Campaign
-                  </span>
-                  <select
-                    aria-label="Campaign"
-                    value={campaignSheetId || ''}
-                    onChange={(event) => {
-                      setSelectedSheet(event.target.value)
-                      setPage(1)
-                    }}
-                  >
-                    <option value="">All campaigns</option>
-                    {campaignSheets.map((sheet) => (
-                      <option value={sheet._id} key={sheet._id}>
-                        {sheet.campaignName || sheet.tabName}
-                        {sheet.campaignName && sheet.tabName && sheet.tabName !== sheet.campaignName
+                <LeadFilter
+                  label="Campaign"
+                  accessibleLabel="Campaign"
+                  icon={Sheet}
+                  value={campaignSheetId || ''}
+                  showValue
+                  options={[
+                    { value: '', label: 'All campaigns', icon: Layers3 },
+                    ...campaignSheets.map((sheet) => ({
+                      value: sheet._id,
+                      icon: sheet.kind === 'meta' ? Megaphone : Sheet,
+                      label:
+                        (sheet.campaignName || sheet.tabName) +
+                        (sheet.campaignName && sheet.tabName && sheet.tabName !== sheet.campaignName
                           ? ' · ' + sheet.tabName
-                          : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                          : ''),
+                    })),
+                  ]}
+                  onChange={(value) => {
+                    setSelectedSheet(value)
+                    setPage(1)
+                  }}
+                />
                 {canSyncSheets && (
                   <div className="campaign-sync-actions">
                     <small>
@@ -1039,31 +1041,31 @@ function WorkspaceContent() {
               data-overview-refresh={polishedOverview || undefined}
             >
               <div className="date-row">
-                <CalendarDays size={15} />
-                <select
-                  aria-label="Date range"
+                <LeadFilter
+                  label="Date range"
+                  accessibleLabel="Date range"
+                  icon={CalendarDays}
                   value={range}
-                  onChange={(e) => setRange(e.target.value)}
-                >
-                  <option value="all">All dates</option>
-                  <option value="1">Today</option>
-                  <option value="7">Last 7 days</option>
-                  <option value="30">Last 30 days</option>
-                  <option value="custom">Custom range</option>
-                </select>
+                  showValue
+                  options={[
+                    { value: 'all', label: 'All dates' },
+                    { value: '1', label: 'Today' },
+                    { value: '7', label: 'Last 7 days' },
+                    { value: '30', label: 'Last 30 days' },
+                    { value: 'custom', label: 'Custom range' },
+                  ]}
+                  onChange={setRange}
+                />
                 {view === 'Analytics' && !demo && (
-                  <select
-                    aria-label="Lead source"
+                  <LeadFilter
+                    label="Lead source"
+                    accessibleLabel="Lead source"
+                    icon={Layers3}
                     value={reportSource}
-                    onChange={(event) => setReportSource(event.target.value)}
-                  >
-                    <option value="">All lead sources</option>
-                    {leadSourceOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    showValue
+                    options={[{ value: '', label: 'All lead sources' }, ...leadSourceOptions]}
+                    onChange={setReportSource}
+                  />
                 )}
                 {range === 'custom' && (
                   <>

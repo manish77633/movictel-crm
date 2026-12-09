@@ -5,7 +5,7 @@ import { env } from './config.js'
 import { transaction } from './database.js'
 import { graph, GraphError } from './graph.js'
 import { writeImportedLeads } from './imported-leads.js'
-import { releaseLeadDigests } from './lead-notifications.js'
+import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
 import { metaConfig } from './meta-config.js'
 import { queueConversion } from './meta-conversions.js'
 import { saveMetaHealth } from './meta-health.js'
@@ -316,6 +316,26 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
       },
       session,
     )
+    const newlyMapped = legacy ?? (prior && !prior.campaignSheetId ? prior : undefined)
+    if (newlyMapped && !newlyMapped.legacyMetaAlertedAt && !newlyMapped.archivedAt) {
+      await queueLeadAlerts(
+        workspaceId,
+        batchId,
+        campaignId,
+        undefined,
+        campaignName,
+        formName,
+        [
+          {
+            id: String(newlyMapped._id),
+            name: newlyMapped.name || contact.name,
+            assignedTo: newlyMapped.assignedTo,
+          },
+        ],
+        session,
+        clientId,
+      )
+    }
     if (result.upsertedCount) {
       const leadId = String(result.upsertedIds[0])
       await Activity.create(

@@ -28,7 +28,7 @@ const retention = 30 * 24 * 60 * 60_000
 export async function queueLeadAlerts(
   workspaceId: string,
   batchId: string,
-  campaignSheetId: string,
+  campaignSheetId: string | undefined,
   tabId: number | undefined,
   campaign: string,
   tab: string,
@@ -171,14 +171,18 @@ async function sendPending(onError: (message: string) => void) {
         })
           .sort('createdAt _id')
           .lean()
-      ).filter((lead) => canAccessCampaignTab(owner, lead.campaignSheetId, lead.sourceTabId))
+      ).filter(
+        (lead) =>
+          (!lead.metaClientId || lead.metaClientId === String(owner._id)) &&
+          canAccessCampaignTab(owner, lead.campaignSheetId, lead.sourceTabId),
+      )
       if (!leads.length) {
         await LeadDigest.updateOne({ _id: digest._id }, { status: 'skipped' })
         continue
       }
       const connections = await SheetConnection.find({
         workspaceId,
-        _id: { $in: leads.map((lead) => lead.campaignSheetId) },
+        _id: { $in: leads.flatMap((lead) => (lead.campaignSheetId ? [lead.campaignSheetId] : [])) },
       }).lean()
       const byId = new Map(connections.map((row) => [String(row._id), row]))
       const content = leadDigestContent(
@@ -190,7 +194,12 @@ async function sendPending(onError: (message: string) => void) {
           return {
             id: String(lead._id),
             name: lead.name || 'Lead',
-            campaign: sheet?.campaignName || lead.campaignSheetName || 'Google Sheets',
+            campaign:
+              sheet?.campaignName ||
+              lead.campaignSheetName ||
+              lead.campaign ||
+              lead.source ||
+              'Lead',
             tab:
               tabs?.find((tab) => tab.sheetId === lead.sourceTabId)?.title || sheet?.tabName || '',
             received: lead.leadReceivedOn
