@@ -262,7 +262,13 @@ export async function processEvent(eventId: string) {
     await facebookLead(workspaceId, event.payload, event.eventKey || eventId)
   }
   if (event.provider === 'facebook-sync') {
-    const { connectionId } = z.object({ connectionId: id.optional() }).parse(event.payload || {})
+    const { connectionId, pageId, range } = z
+      .object({
+        connectionId: id.optional(),
+        pageId: id.optional(),
+        range: z.object({ from: z.iso.datetime(), to: z.iso.datetime() }).optional(),
+      })
+      .parse(event.payload || {})
     const leaseUntil = new Date(Date.now() + 600_000)
     const lease = { _id: eventId, leaseUntil }
     const claim = await WebhookEvent.findOneAndUpdate(
@@ -275,7 +281,7 @@ export async function processEvent(eventId: string) {
     )
     if (!claim) return
     try {
-      await syncFacebook(workspaceId, connectionId)
+      await syncFacebook(workspaceId, connectionId, range, pageId)
       await WebhookEvent.updateOne(lease, {
         status: 'processed',
         $unset: { leaseUntil: 1, payload: 1 },

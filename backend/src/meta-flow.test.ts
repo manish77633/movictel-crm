@@ -12,6 +12,7 @@ test(
     const redirect = 'http://localhost:3000/meta'
     Object.assign(process.env, {
       ACCESS_SECRET: 'meta-flow-test-only',
+      FRONTEND_ORIGIN: 'http://localhost:3000',
       CREDENTIAL_KEY: Buffer.alloc(32, 1).toString('base64'),
       TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
       META_APP_SECRET: 'synthetic-app-secret',
@@ -44,7 +45,9 @@ test(
       Session,
       Workspace,
       MetaOAuthState,
+      MetaPendingConnection,
       MetaConnection,
+      MetaAudit,
       MetaPage,
       MetaLeadForm,
       SheetConnection,
@@ -58,7 +61,7 @@ test(
     const { accessToken } = await import('./runtime.js')
     const { encodeMetaState, decodeMetaState, requiredScopes } = await import('./facebook-oauth.js')
     const { syncDueMetaForms } = await import('./meta-poll.js')
-    const { processMetaDelivery } = await import('./meta-intake.js')
+    const { processMetaDelivery, importMetaLead } = await import('./meta-intake.js')
     const { checkDueMetaTokens } = await import('./meta-health.js')
     const { migrateMetaCredentials, readFacebookCredential } = await import('./meta-credentials.js')
     const { seal } = await import('./security.js')
@@ -200,8 +203,28 @@ test(
         if (path === 'me/permissions' && method === 'GET')
           return json({ data: scopes.map((permission) => ({ permission, status: 'granted' })) })
         if (path === 'me') return json({ id: '456' })
-        if (path === 'me/accounts')
-          return json({ data: [{ id: '10', name: 'Page', access_token: pageToken }] })
+        if (path === 'me/accounts') {
+          assert.equal(url.searchParams.get('fields'), 'id,name')
+          return json({
+            data: [
+              { id: '10', name: 'Page' },
+              { id: '11', name: 'Page B' },
+              { id: '12', name: 'Restricted Page' },
+              { id: '13', name: 'Other Page' },
+            ],
+          })
+        }
+        if (['10', '11', '12', '13'].includes(path))
+          return json({ id: path, name: 'Page', access_token: pageToken })
+        if (path === '12/leadgen_forms')
+          return Response.json({ error: { code: 200 } }, { status: 403 })
+        if (path === '11/leadgen_forms')
+          return json({
+            data: [
+              { id: '22', name: 'Page B form 1' },
+              { id: '23', name: 'Page B form 2' },
+            ],
+          })
         if (path === 'me/adaccounts') {
           adAccountAttempts++
           if (adAccountAttempts === 1)
@@ -217,6 +240,14 @@ test(
           return json({
             data: [{ id: '20', name: 'First form' }],
             paging: { next: 'https://example.invalid', cursors: { after: '2' } },
+          })
+        }
+        if (['820', '821', '822', '823'].includes(path)) {
+          return json({
+            id: path,
+            form_id: path.slice(1),
+            created_time: new Date().toISOString(),
+            field_data: [{ name: 'full_name', values: ['Tenant isolation test lead'] }],
           })
         }
         if (path === 'debug_token') {
@@ -257,7 +288,8 @@ test(
           return Response.json({ error: { code: 10, message: pageToken } }, { status: 403 })
         if (path === 'me/permissions' && method === 'DELETE')
           return Response.json({ error: { code: 190, message: long } }, { status: 400 })
-        if (path === '10/subscribed_apps') return json({ success: true })
+        if (['10/subscribed_apps', '11/subscribed_apps'].includes(path))
+          return json({ success: true })
         throw new Error('Unexpected Graph path')
       }
 
@@ -282,6 +314,7 @@ test(
         assert.equal(result.status, 200)
         return new URL((await result.json()).url).searchParams.get('state')!
       }
+      let selectionId: string | null = null
       async function callback(state: string, account = owner) {
         const response = await request(
           '/meta/oauth/callback?code=synthetic-code&state=' + encodeURIComponent(state),
@@ -290,9 +323,32 @@ test(
         assert.equal(response.status, 302)
         const url = new URL(response.headers.get('location')!)
         assert.equal(url.origin + url.pathname, redirect)
-        assert.deepEqual([...url.searchParams.keys()], ['status'])
+        if (url.searchParams.get('status') === 'select_pages') {
+          assert.deepEqual([...url.searchParams.keys()], ['status', 'selectionId'])
+          selectionId = url.searchParams.get('selectionId')
+          assert.match(selectionId!, /^[A-Za-z0-9_-]{43}$/)
+        } else assert.deepEqual([...url.searchParams.keys()], ['status'])
         return url.searchParams.get('status')
       }
+
+      await t.test(
+        'Expired pending Page selections are rejected and pruned from MariaDB',
+        async () => {
+          const expired = await MetaPendingConnection.create({
+            workspaceId: workspace,
+            userId: owner.userId,
+            clientId: null,
+            selectionId: 'e'.repeat(43),
+            pages: [],
+            expiresAt: new Date(Date.now() - 1000),
+          })
+          const receipt = '/meta/oauth/selections/' + expired.selectionId
+          assert.equal((await request(receipt, owner)).status, 404)
+          assert.equal((await request(receipt, owner, 'POST', { pageIds: ['10'] })).status, 404)
+          await pruneExpiredRecords()
+          assert.equal(await MetaPendingConnection.findById(expired._id), null)
+        },
+      )
 
       const state = await start(owner, clientA.memberId)
       const parsed = decodeMetaState(state)!
@@ -320,10 +376,45 @@ test(
       scopes = [...requiredScopes]
       const success = await start(owner, clientA.memberId)
       assert.deepEqual((await Promise.all([callback(success), callback(success)])).sort(), [
-        'connected',
         'invalid_state',
+        'select_pages',
       ])
+      const pending = '/meta/oauth/selections/' + selectionId
+      await t.test(
+        'Page selection rejects foreign, unauthorized, and undiscovered Pages without storing tokens',
+        async () => {
+          assert.equal(await MetaPage.countDocuments({ workspaceId: workspace }), 0)
+          assert.ok(!graphCalls.some(({ path }) => path.endsWith('/leadgen_forms')))
+          const list = await request(pending, owner)
+          assert.equal(list.status, 200)
+          const body = await list.json()
+          assert.equal(body.pages.length, 4)
+          assert.ok(body.pages.every((page: object) => !('access_token' in page)))
+          assert.equal((await request(pending, foreign)).status, 404)
+          assert.equal((await request(pending, clientB)).status, 403)
+          assert.equal((await request(pending, teammate, 'POST', { pageIds: ['10'] })).status, 403)
+          assert.equal((await request(pending, owner, 'POST', { pageIds: ['999'] })).status, 400)
+        },
+      )
+      await t.test(
+        'Confirm saves only selected accessible Pages and consumes the receipt',
+        async () => {
+          const confirm = await request(pending, owner, 'POST', { pageIds: ['10', '12'] })
+          assert.equal(confirm.status, 200, await confirm.clone().text())
+          assert.deepEqual(
+            (await confirm.json()).results.map((page: { status: string }) => page.status),
+            ['saved', 'leads_access_missing'],
+          )
+          assert.equal(await MetaPendingConnection.countDocuments({ selectionId }), 0)
+          assert.equal((await request(pending, owner, 'POST', { pageIds: ['10'] })).status, 404)
+          assert.deepEqual(await MetaPage.distinct('pageId', { workspaceId: workspace }), ['10'])
+        },
+      )
       assert.equal(adAccountAttempts, 2)
+      await MetaPage.updateOne(
+        { workspaceId: workspace, pageId: '10' },
+        { webhookSubscribed: false },
+      )
       const canonical = await MetaConnection.findOne({ workspaceId: workspace }).select(
         '+encryptedUserToken',
       )
@@ -383,25 +474,228 @@ test(
         },
       )
       await t.test(
-        'Duplicate Page OAuth returns a status-only conflict without tenant identifiers',
+        'Shared agency login saves different Pages in separate workspaces without disclosing the holder',
         async () => {
           const foreignState = await start(foreign)
-          const response = await request(
-            '/meta/oauth/callback?code=synthetic-code&state=' + encodeURIComponent(foreignState),
-            foreign,
+          assert.equal(await callback(foreignState, foreign), 'select_pages')
+          const path = '/meta/oauth/selections/' + selectionId
+          const list = await request(path, foreign)
+          assert.equal(list.status, 200)
+          const body = await list.json()
+          assert.deepEqual(
+            body.pages.find((row: { id: string }) => row.id === '10'),
+            {
+              id: '10',
+              name: 'Page',
+              status: 'unavailable',
+            },
           )
-          assert.equal(response.status, 302)
-          assert.equal(response.headers.get('location'), redirect + '?status=page_in_use')
-          const wire = (await response.text()) + JSON.stringify([...response.headers])
-          for (const name of [
-            workspace,
-            clientA.memberId,
-            connection,
-            'CRM workspace',
-            'a@example.test',
+          assert.equal(
+            (await request(path, foreign, 'POST', { pageIds: ['10', '11'] })).status,
+            200,
+          )
+          assert.deepEqual(await MetaPage.distinct('pageId', { workspaceId: foreignWorkspace }), [
+            '11',
           ])
-            assert.ok(!wire.includes(name))
-          assert.equal(await MetaConnection.countDocuments({ workspaceId: foreignWorkspace }), 0)
+          assert.deepEqual(await MetaPage.distinct('pageId', { workspaceId: workspace }), ['10'])
+        },
+      )
+      await t.test(
+        'Four mocked form leads route to their own campaigns and remain tenant-isolated',
+        async () => {
+          const aPage = await MetaPage.findOne({ workspaceId: workspace, pageId: '10' })
+          const bPage = await MetaPage.findOne({ workspaceId: foreignWorkspace, pageId: '11' })
+          const bCampaigns = []
+          for (const sheetId of [1, 2]) {
+            const row = await SheetConnection.create({
+              workspaceId: foreignWorkspace,
+              spreadsheetId: 'tenant-b-test',
+              sheetId,
+              campaignName: 'Tenant B ' + sheetId,
+            })
+            bCampaigns.push(String(row._id))
+          }
+          const bClient = await account(
+            'tenant-b-client@example.test',
+            'client',
+            foreignWorkspace,
+            bCampaigns,
+          )
+          await Member.updateOne(
+            { _id: clientA.memberId },
+            { campaignSheetIds: [campaign, restrictedCampaign] },
+          )
+          const routes = [
+            { page: aPage!, formId: '20', campaignId: campaign, client: clientA, other: bClient },
+            {
+              page: aPage!,
+              formId: '21',
+              campaignId: restrictedCampaign,
+              client: clientA,
+              other: bClient,
+            },
+            {
+              page: bPage!,
+              formId: '22',
+              campaignId: bCampaigns[0],
+              client: bClient,
+              other: clientA,
+            },
+            {
+              page: bPage!,
+              formId: '23',
+              campaignId: bCampaigns[1],
+              client: bClient,
+              other: clientA,
+            },
+          ]
+          for (const { page, formId, campaignId, client, other } of routes) {
+            await MetaLeadForm.updateOne(
+              { pageId: String(page._id), formId },
+              { enabled: true, campaignConnectionId: campaignId },
+            )
+            const leadId = '8' + formId
+            assert.equal(
+              await importMetaLead(client.workspaceId, {
+                pageId: page.pageId!,
+                metaPageId: String(page._id),
+                formId,
+                leadId,
+                historical: true,
+              }),
+              'processed',
+            )
+            const lead = await Lead.findOne({ workspaceId: client.workspaceId, metaLeadId: leadId })
+            assert.equal(lead?.campaignSheetId, campaignId)
+            assert.equal((await request('/leads/' + lead!._id, client)).status, 200)
+            const foreignResponse = await request('/leads/' + lead!._id, other)
+            assert.equal(foreignResponse.status, 404)
+            await Lead.deleteOne({ _id: lead!._id })
+            await MetaLeadForm.updateOne(
+              { pageId: String(page._id), formId },
+              { $set: { enabled: false }, $unset: { campaignConnectionId: 1 } },
+            )
+          }
+          await Member.updateOne({ _id: clientA.memberId }, { campaignSheetIds: [campaign] })
+          const overview = await request('/meta/overview', owner)
+          assert.equal(overview.status, 200)
+          assert.equal((await overview.json()).pages.length, 2)
+          assert.equal((await request('/meta/overview', bClient)).status, 403)
+        },
+      )
+      await t.test(
+        'CRM admin explicitly moves a Page, disabling old mappings and retaining leads',
+        async () => {
+          const foreignPage = await MetaPage.findOne({
+            workspaceId: foreignWorkspace,
+            pageId: '11',
+          })
+          const oldForm = await MetaLeadForm.findOne({ pageId: String(foreignPage!._id) })
+          await MetaLeadForm.updateOne(
+            { _id: oldForm!._id },
+            { enabled: true, campaignConnectionId: campaign },
+          )
+          const oldLead = await Lead.create({
+            workspaceId: foreignWorkspace,
+            source: 'Facebook',
+            pageId: '11',
+            name: 'Original tenant lead',
+          })
+          assert.equal(await callback(await start(owner, clientA.memberId)), 'select_pages')
+          const path = '/meta/oauth/selections/' + selectionId
+          const body = await (await request(path, owner)).json()
+          assert.equal(
+            body.pages.find((page: { id: string }) => page.id === '11').workspaceId,
+            foreignWorkspace,
+          )
+          const from = graphCalls.length
+          const confirmed = await request(path, owner, 'POST', {
+            pageIds: ['11'],
+            moves: { '11': foreignWorkspace },
+          })
+          assert.equal(confirmed.status, 200, await confirmed.clone().text())
+          assert.equal((await confirmed.json()).results[0].status, 'saved')
+          assert.deepEqual(
+            graphCalls
+              .slice(from)
+              .filter((row) => row.path === '11/subscribed_apps')
+              .map((row) => row.method),
+            ['DELETE', 'POST'],
+          )
+          const moved = await MetaPage.findOne({ workspaceId: workspace, pageId: '11' })
+          assert.ok(moved?.webhookSubscribed)
+          assert.ok(moved.acceptLeadsFrom)
+          assert.equal((await MetaLeadForm.findById(oldForm!._id))?.enabled, false)
+          assert.equal((await Lead.findById(oldLead._id))?.workspaceId, foreignWorkspace)
+          assert.ok(
+            await MetaAudit.exists({
+              workspaceId: workspace,
+              action: 'page.move_in',
+              target: '11',
+            }),
+          )
+        },
+      )
+      await t.test(
+        'Remove Page unsubscribes and deletes credentials while keeping historical leads',
+        async () => {
+          const moved = await MetaPage.findOne({ workspaceId: workspace, pageId: '11' })
+          const lead = await Lead.create({
+            workspaceId: workspace,
+            source: 'Facebook',
+            pageId: '11',
+          })
+          const response = await request(root + '/pages/' + moved!._id, clientA, 'DELETE', {})
+          assert.equal(response.status, 204)
+          assert.equal(await MetaPage.findById(moved!._id).select('+encryptedPageToken'), null)
+          assert.ok(await Lead.exists({ _id: lead._id, workspaceId: workspace }))
+          assert.ok(
+            graphCalls.some(
+              ({ path, method }) => path === '11/subscribed_apps' && method === 'DELETE',
+            ),
+          )
+          await Lead.deleteOne({ _id: lead._id })
+          const [{ _id: foreignConnection }] = await (
+            await request('/meta/connections', foreign)
+          ).json()
+          assert.equal(
+            (await request('/meta/connections/' + foreignConnection, foreign, 'DELETE', {})).status,
+            200,
+          )
+        },
+      )
+      await t.test(
+        'Page picker cancel, overview, and backfill enforce permissions and bounded dates',
+        async () => {
+          assert.equal(await callback(await start(owner, clientA.memberId)), 'select_pages')
+          const path = '/meta/oauth/selections/' + selectionId
+          assert.equal((await request(path, teammate)).status, 403)
+          assert.equal((await request(path, teammate, 'DELETE', {})).status, 403)
+          assert.equal((await request('/meta/overview', teammate)).status, 403)
+          const from = new Date(Date.now() - 86400_000).toISOString()
+          const to = new Date(Date.now() - 60_000).toISOString()
+          assert.equal(
+            (await request(root + '/backfill', teammate, 'POST', { from, to })).status,
+            403,
+          )
+          assert.equal(
+            (await request(root + '/backfill', clientA, 'POST', { from, to })).status,
+            403,
+          )
+          assert.equal(
+            (await request(root + '/backfill', owner, 'POST', { from: '2000-01-01T00:00:00Z', to }))
+              .status,
+            400,
+          )
+          const queued = await request(root + '/backfill', owner, 'POST', { from, to })
+          assert.equal(queued.status, 202)
+          await WebhookEvent.deleteMany({
+            workspaceId: workspace,
+            provider: 'facebook-sync',
+            'payload.range.from': from,
+          })
+          assert.equal((await request(path, owner, 'DELETE', {})).status, 204)
+          assert.equal((await request(path, owner)).status, 404)
         },
       )
       assert.equal(second.formId, '21')

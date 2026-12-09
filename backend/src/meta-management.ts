@@ -3,7 +3,15 @@ import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { canAccessCampaignTab } from './campaign-access.js'
 import { transaction } from './database.js'
-import { metaAccess, metaSettings, requireMeta, startMetaOAuth } from './facebook-oauth.js'
+import {
+  cancelMetaSelection,
+  confirmMetaSelection,
+  getMetaSelection,
+  metaAccess,
+  metaSettings,
+  requireMeta,
+  startMetaOAuth,
+} from './facebook-oauth.js'
 import { graph } from './graph.js'
 import {
   FacebookPage,
@@ -14,6 +22,8 @@ import {
   MetaDataset,
   MetaLeadForm,
   MetaOAuthState,
+  MetaStageEventMapping,
+  Workspace,
   MetaPage,
   SheetConnection,
   WebhookEvent,
@@ -25,7 +35,7 @@ import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
 metaManagement.use(
-  ['/oauth/start', '/oauth/result', '/connections'],
+  ['/oauth/start', '/oauth/result', '/oauth/selections', '/connections', '/overview'],
   requireMeta,
   authenticate,
   workspaced,
@@ -35,6 +45,10 @@ metaManagement.get(
   rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
   (req, res) => startMetaOAuth(req, res),
 )
+metaManagement.get('/oauth/selections/:selectionId', getMetaSelection)
+metaManagement.post('/oauth/selections/:selectionId', confirmMetaSelection)
+metaManagement.delete('/oauth/selections/:selectionId', cancelMetaSelection)
+
 metaManagement.get('/oauth/result', async (req, res) => {
   const access = await metaAccess(
     req.workspaceId,
@@ -52,6 +66,28 @@ metaManagement.get('/oauth/result', async (req, res) => {
     .select('missingScopes')
     .lean()
   res.json({ missingScopes: result?.missingScopes ?? [] })
+})
+
+metaManagement.get('/overview', async (req, res) => {
+  if (!(await metaAccess(req.workspaceId, req.userId)).admin)
+    return failure(403, 'CRM admin access required.')
+  const [workspaces, connections, pages, forms, mappings, events] = await Promise.all([
+    Workspace.find({}).select('name archivedAt').lean(),
+    MetaConnection.find({}).select('workspaceId clientId fbUserId status health').lean(),
+    MetaPage.find({})
+      .select('workspaceId connectionId pageId name webhookSubscribed lastWebhookAt lastLeadAt')
+      .lean(),
+    MetaLeadForm.find({})
+      .select('workspaceId pageId formId name enabled campaignConnectionId')
+      .lean(),
+    MetaStageEventMapping.find({}).select('workspaceId stage eventName enabled').lean(),
+    WebhookEvent.find({ provider: { $in: ['facebook', 'facebook-sync'] } })
+      .select('workspaceId provider status errorClass createdAt')
+      .sort('-createdAt')
+      .limit(100)
+      .lean(),
+  ])
+  res.json({ workspaces, connections, pages, forms, events })
 })
 
 metaManagement.get('/connections', async (req, res) => {
@@ -106,7 +142,7 @@ metaManagement.get(root + '/pages', async (req, res) => {
   const row = await visibleMetaConnection(req)
   res.json(
     await MetaPage.find({ workspaceId: row.workspaceId, connectionId: String(row._id) })
-      .select('pageId name webhookSubscribed lastWebhookAt')
+      .select('pageId name webhookSubscribed lastWebhookAt lastLeadAt')
       .sort('name')
       .lean(),
   )
@@ -138,16 +174,49 @@ metaManagement.post(root + '/sync', async (req, res) => {
   const row = await visibleMetaConnection(req)
   const connectionId = String(row._id)
   const { workspaceId } = row
-  const pages = await MetaPage.distinct('_id', { workspaceId, connectionId })
+  const { pageId } = z.object({ pageId: id.optional() }).parse(req.body ?? {})
+  const pages = await MetaPage.distinct('_id', {
+    workspaceId,
+    connectionId,
+    ...(pageId && { _id: pageId }),
+  })
+  if (pageId && !pages.length) return failure(404, 'Page not found.')
   if (
-    !(await MetaLeadForm.exists({ workspaceId, pageId: { $in: pages.map(String) }, enabled: true }))
+    !(await MetaLeadForm.exists({
+      workspaceId,
+      pageId: { $in: pages.map(String) },
+      enabled: true,
+      campaignConnectionId: { $type: 'string' },
+    }))
   )
     return failure(400, 'Select at least one lead form.')
   await registerEvent(
     workspaceId,
     'facebook-sync',
     workspaceId + ':' + connectionId + ':' + Date.now(),
-    { connectionId },
+    { connectionId, ...(pageId && { pageId }) },
+  )
+  res.status(202).json({ queued: true })
+})
+
+metaManagement.post(root + '/backfill', async (req, res) => {
+  const row = await visibleMetaConnection(req)
+  if (!(await metaAccess(req.workspaceId, req.userId)).admin)
+    return failure(403, 'CRM admin access required.')
+  const { from, to } = z
+    .object({ from: z.iso.datetime(), to: z.iso.datetime() })
+    .strict()
+    .parse(req.body)
+  const start = Date.parse(from)
+  const end = Date.parse(to)
+  if (start >= end || end > Date.now() || end - start > 30 * 86400_000)
+    return failure(400, 'Choose a past date range of up to 30 days.')
+  const connectionId = String(row._id)
+  await registerEvent(
+    row.workspaceId,
+    'facebook-sync',
+    row.workspaceId + ':' + connectionId + ':' + Date.now(),
+    { connectionId, range: { from, to } },
   )
   res.status(202).json({ queued: true })
 })
@@ -245,6 +314,27 @@ const formChange = z
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0)
+metaManagement.delete(root + '/pages/:pageId', async (req, res) => {
+  const row = await visibleMetaConnection(req)
+  const _id = id.parse(req.params.pageId)
+  const scope = { workspaceId: row.workspaceId, connectionId: String(row._id) }
+  await withMetaLease(scope.workspaceId, scope.connectionId, async () => {
+    const page = await MetaPage.findOne({ ...scope, _id }).select('+encryptedPageToken')
+    if (!page) return failure(404, 'Page not found.')
+    if (page.webhookSubscribed) await subscribeMetaPage(page, false)
+    await transaction(async (session) => {
+      await MetaLeadForm.deleteMany({ workspaceId: scope.workspaceId, pageId: _id }, { session })
+      await MetaPage.deleteOne({ ...scope, _id }, { session })
+      await MetaAudit.create(
+        [{ ...scope, actorId: req.userId, action: 'page.remove', target: page.pageId }],
+        { session },
+      )
+    })
+  })
+  publish(scope.workspaceId)
+  res.sendStatus(204)
+})
+
 metaManagement.patch(root + '/forms/:formId', async (req, res) => {
   const row = await visibleMetaConnection(req)
   const formId = id.parse(req.params.formId)

@@ -85,7 +85,13 @@ async function target(workspaceId: string, value: Delivery, session?: ClientSess
     !(await Workspace.exists({ _id: workspaceId, archivedAt: null }).session(session ?? null))
   )
     return
-  return { pageToken: page.encryptedPageToken, form, connection, campaign }
+  return {
+    pageToken: page.encryptedPageToken,
+    acceptLeadsFrom: page.acceptLeadsFrom,
+    form,
+    connection,
+    campaign,
+  }
 }
 
 export async function markMetaPageExpired(
@@ -128,6 +134,11 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
     throw error
   }
   if (fetched.id !== value.leadId || (fetched.form_id && fetched.form_id !== value.formId))
+    return 'ignored'
+  if (
+    route.acceptLeadsFrom &&
+    (!fetched.created_time || Date.parse(fetched.created_time) < route.acceptLeadsFrom.getTime())
+  )
     return 'ignored'
   const answers = Object.fromEntries(fetched.field_data.map(({ name, values }) => [name, values]))
   const { answers: sourceAnswers, ...contact } = normalizeLead(answers, value.leadId)
@@ -252,6 +263,7 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
       )
       const imported = await Lead.findOne({ workspaceId, _id: leadId }).session(session)
       if (imported) await queueConversion(imported, 'New', now, leadId, session)
+      await MetaPage.updateOne({ workspaceId, _id: form.pageId }, { lastLeadAt: now }, { session })
       if (!value.historical)
         await schedule(workspaceId, leadId, 'lead.imported', batchId, value.formId, session)
     }

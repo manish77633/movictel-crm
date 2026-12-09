@@ -17,6 +17,7 @@ import {
   MetaLeadForm,
   MetaOAuthState,
   MetaPage,
+  MetaPendingConnection,
   User,
   Workspace,
 } from './models.js'
@@ -190,36 +191,208 @@ async function completeOAuth(state: State, code: string) {
       { nonce: state.nonce },
       { missingScopes, expiresAt: new Date(Date.now() + lifetime) },
     )
-    return 'missing_scopes'
+    return { status: 'missing_scopes' }
   }
-  const [user, pages, accounts] = await Promise.all([
+  const [user, pages] = await Promise.all([
     graph('me', userToken, { fields: 'id' }).then((value) =>
       z.object({ id: providerId }).parse(value),
     ),
-    graphList('me/accounts', userToken, 'id,name,access_token').then((value) =>
-      z.array(pageAsset).parse(value),
-    ),
-    graphList('me/adaccounts', userToken, 'id,account_id,name').then((value) =>
-      z
-        .array(
-          asset.extend({ id: z.string().regex(/^act_\d+$/), account_id: providerId.optional() }),
-        )
-        .parse(value),
-    ),
+    graphList('me/accounts', userToken, 'id,name').then((value) => z.array(asset).parse(value)),
   ])
-  const assets: (z.infer<typeof pageAsset> & { forms: z.infer<typeof asset>[] })[] = []
-  for (const page of pages) {
-    const forms = z
-      .array(asset)
-      .parse(await graphList(page.id + '/leadgen_forms', page.access_token, 'id,name'))
-    assets.push({ ...page, forms })
+  const selectionId = randomToken()
+  await MetaPendingConnection.create({
+    selectionId,
+    workspaceId: state.workspaceId,
+    clientId: state.clientId,
+    userId: state.userId,
+    fbUserId: user.id,
+    encryptedUserToken: tokenCipher.encrypt(userToken),
+    pages,
+    scopes,
+    tokenExpiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null,
+    expiresAt: new Date(Date.now() + 15 * 60_000),
+  })
+  return { status: 'select_pages', selectionId }
+}
+
+const selectionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+
+async function pendingSelection(req: Request) {
+  const selectionId = selectionIdSchema.parse(req.params.selectionId)
+  await metaAccess(req.workspaceId, req.userId)
+  const query = {
+    selectionId,
+    workspaceId: req.workspaceId,
+    usedAt: null,
+    expiresAt: { $gt: new Date() },
   }
+  const pending = await MetaPendingConnection.findOne(query).select('+encryptedUserToken')
+  if (!pending) return failure(404, 'Page selection expired or unavailable.')
+  const access = await metaAccess(req.workspaceId, req.userId, pending.clientId)
+  if (pending.userId !== req.userId && !access.admin)
+    return failure(404, 'Page selection expired or unavailable.')
+  return { pending, query, admin: access.admin }
+}
+
+async function pageHolder(
+  pageId: string,
+  identity: { workspaceId: string; clientId?: string | null; fbUserId?: string | null },
+) {
+  const row = await MetaPage.findOne({ pageId }).select('workspaceId connectionId').lean()
+  if (row) {
+    const own =
+      row.workspaceId === identity.workspaceId &&
+      (await MetaConnection.exists({
+        workspaceId: identity.workspaceId,
+        clientId: identity.clientId ?? null,
+        fbUserId: identity.fbUserId,
+        _id: row.connectionId,
+      }))
+    return { status: own ? 'already_connected_here' : 'unavailable', workspaceId: row.workspaceId }
+  }
+  const legacy = await FacebookForm.findOne({
+    pageId,
+    selected: true,
+    ...(identity.clientId ? {} : { workspaceId: { $ne: identity.workspaceId } }),
+  })
+    .select('workspaceId')
+    .lean()
+  return legacy
+    ? { status: 'unavailable', workspaceId: legacy.workspaceId }
+    : { status: 'available' }
+}
+
+export async function getMetaSelection(req: Request, res: Response) {
+  const { pending, admin } = await pendingSelection(req)
+  const pages = await Promise.all(
+    z
+      .array(asset)
+      .parse(pending.pages)
+      .map(async (page) => {
+        const holder = await pageHolder(page.id!, pending)
+        return {
+          id: page.id,
+          name: page.name,
+          status: holder.status,
+          ...(admin &&
+            holder.status === 'unavailable' && {
+              workspaceId: holder.workspaceId,
+              workspaceName: (await Workspace.findById(holder.workspaceId).select('name').lean())
+                ?.name,
+            }),
+        }
+      }),
+  )
+  res.json({ pages })
+}
+
+export async function cancelMetaSelection(req: Request, res: Response) {
+  const { query } = await pendingSelection(req)
+  await MetaPendingConnection.deleteOne(query)
+  res.sendStatus(204)
+}
+
+export async function confirmMetaSelection(req: Request, res: Response) {
+  const { pending, query, admin } = await pendingSelection(req)
+  const { pageIds, moves } = z
+    .object({
+      pageIds: z.array(providerId).min(1).max(100),
+      moves: z.record(providerId, id).optional(),
+    })
+    .strict()
+    .parse(req.body)
+  if (moves && (!admin || Object.keys(moves).some((pageId) => !pageIds.includes(pageId))))
+    return failure(403, 'Page move permission denied.')
+  const pages = z.array(asset).parse(pending.pages)
+  const selected = [...new Set(pageIds)].map((pageId) => pages.find((page) => page.id === pageId))
+  if (selected.some((page) => !page))
+    return failure(400, 'Select only Pages listed for this login.')
+  const claimed = await MetaPendingConnection.findOneAndUpdate(query, { usedAt: new Date() })
+  if (!claimed) return failure(404, 'Page selection expired or unavailable.')
+  const { tokenCipher } = metaSettings()
+  const userToken = tokenCipher.decrypt(pending.encryptedUserToken!)
+  const results = []
+  try {
+    const accounts = z
+      .array(asset.extend({ id: z.string().regex(/^act_\d+$/) }))
+      .parse(await graphList('me/adaccounts', userToken, 'id,account_id,name'))
+    for (const page of selected) {
+      const pageId = page!.id!
+      const label = { id: pageId, name: page!.name }
+      const holder = await pageHolder(pageId, pending)
+      if (holder.status === 'unavailable' && moves?.[pageId] !== holder.workspaceId) {
+        results.push({ ...label, status: 'unavailable' })
+        continue
+      }
+      let assetToken: z.infer<typeof pageAsset>
+      let forms: z.infer<typeof asset>[]
+      try {
+        assetToken = pageAsset.parse(
+          await graph(pageId, userToken, { fields: 'id,name,access_token' }),
+        )
+        if (assetToken.id !== pageId) throw new Error('Unexpected Page response.')
+        forms = z
+          .array(asset)
+          .parse(await graphList(pageId + '/leadgen_forms', assetToken.access_token, 'id,name'))
+      } catch (error) {
+        if (!(error instanceof GraphError)) throw error
+        results.push({
+          ...label,
+          status: 'leads_access_missing',
+          message: 'Check Leads Access in Meta and reconnect.',
+        })
+        continue
+      }
+      try {
+        await savePage(
+          {
+            workspaceId: pending.workspaceId,
+            clientId: pending.clientId ?? null,
+            userId: req.userId,
+          },
+          pending.fbUserId!,
+          pending.scopes ?? [],
+          pending.tokenExpiresAt ?? null,
+          userToken,
+          { ...assetToken, forms },
+          accounts,
+          moves?.[pageId],
+        )
+        results.push({ ...label, status: 'saved' })
+      } catch (error) {
+        if (error instanceof MetaPageInUse) results.push({ ...label, status: 'unavailable' })
+        else if (error instanceof GraphError)
+          results.push({
+            ...label,
+            status: 'subscription_failed',
+            message: 'Could not subscribe the Page. Reconnect and try again.',
+          })
+        else throw error
+      }
+    }
+  } finally {
+    await MetaPendingConnection.deleteOne({ _id: pending._id })
+  }
+  res.json({ results })
+}
+
+async function savePage(
+  state: Pick<State, 'workspaceId' | 'clientId' | 'userId'>,
+  fbUserId: string,
+  scopes: string[],
+  tokenExpiresAt: Date | null,
+  userToken: string,
+  page: z.infer<typeof pageAsset> & { forms: z.infer<typeof asset>[] },
+  accounts: z.infer<typeof asset>[],
+  moveFrom?: string,
+) {
+  const { tokenCipher } = metaSettings()
   const scope = { workspaceId: state.workspaceId }
   await metaAccess(state.workspaceId, state.userId, state.clientId)
   await transaction(async (session) => {
     if (!(await Workspace.exists({ _id: state.workspaceId, archivedAt: null }).session(session)))
       return failure(403, 'Workspace access denied.')
-    const identity = { ...scope, clientId: state.clientId, fbUserId: user.id }
+    const identity = { ...scope, clientId: state.clientId, fbUserId }
     const previous = await MetaConnection.findOne(identity).session(session)
     if (previous?.leaseUntil && previous.leaseUntil > new Date())
       return failure(409, 'Connection is busy. Try again.')
@@ -229,7 +402,7 @@ async function completeOAuth(state: State, code: string) {
         $set: {
           encryptedUserToken: tokenCipher.encrypt(userToken),
           authorizedAt: new Date(),
-          tokenExpiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null,
+          tokenExpiresAt,
           scopes,
           status: 'active',
           health: 'valid',
@@ -253,100 +426,169 @@ async function completeOAuth(state: State, code: string) {
       { session },
     )
     const pageScope = { ...scope, connectionId }
-    const stale = { ...pageScope, pageId: { $nin: pages.map((page) => page.id) } }
-    if (await MetaPage.exists({ ...stale, webhookSubscribed: true }).session(session))
-      return failure(409, 'Disable unavailable Pages before reconnecting.')
-    const staleIds = (await MetaPage.distinct('_id', stale).session(session)).map(String)
-    await MetaLeadForm.deleteMany({ ...scope, pageId: { $in: staleIds } }, { session })
-    await MetaPage.deleteMany(stale, { session })
-    for (const page of assets) {
+    const other = await MetaPage.findOne({
+      pageId: page.id,
+      connectionId: { $ne: connectionId },
+    })
+      .select('+encryptedPageToken')
+      .session(session)
+    if (other && (!moveFrom || moveFrom !== other.workspaceId || moveFrom === scope.workspaceId))
+      throw new MetaPageInUse()
+    if (moveFrom && !other) throw new MetaPageInUse()
+    if (other) {
       if (
-        await MetaPage.exists({
-          pageId: { $in: [page.id] },
-          connectionId: { $ne: connectionId },
+        await MetaConnection.exists({
+          _id: other.connectionId,
+          leaseUntil: { $gt: new Date() },
         }).session(session)
       )
-        throw new MetaPageInUse()
-      if (
-        await FacebookForm.exists({
-          workspaceId: { $ne: scope.workspaceId },
+        return failure(409, 'Connection is busy. Try again.')
+      await MetaLeadForm.updateMany(
+        { workspaceId: other.workspaceId, pageId: String(other._id) },
+        { $set: { enabled: false }, $unset: { campaignConnectionId: 1 } },
+        { session },
+      )
+      await MetaPage.deleteOne({ _id: other._id }, { session })
+      await MetaAudit.create(
+        [
+          {
+            workspaceId: other.workspaceId,
+            connectionId: other.connectionId,
+            actorId: state.userId,
+            action: 'page.move_out',
+            target: page.id,
+          },
+        ],
+        { session },
+      )
+      await MetaAudit.create(
+        [
+          {
+            ...scope,
+            connectionId,
+            actorId: state.userId,
+            action: 'page.move_in',
+            target: page.id,
+          },
+        ],
+        { session },
+      )
+    }
+    if (
+      await FacebookForm.exists({
+        workspaceId: { $ne: scope.workspaceId },
+        pageId: page.id,
+        selected: true,
+      }).session(session)
+    )
+      throw new MetaPageInUse()
+    const legacySelected = state.clientId
+      ? []
+      : await FacebookForm.distinct('externalId', {
+          ...scope,
           pageId: page.id,
           selected: true,
         }).session(session)
-      )
-        throw new MetaPageInUse()
-      const legacySelected = state.clientId
-        ? []
-        : await FacebookForm.distinct('externalId', {
-            ...scope,
-            pageId: page.id,
-            selected: true,
-          }).session(session)
-      if (
-        state.clientId &&
-        (await FacebookForm.exists({ ...scope, pageId: page.id, selected: true }).session(session))
-      )
-        throw new MetaPageInUse()
-      const stored = await MetaPage.findOneAndUpdate(
-        { ...pageScope, pageId: page.id },
+    if (
+      state.clientId &&
+      (await FacebookForm.exists({ ...scope, pageId: page.id, selected: true }).session(session))
+    )
+      throw new MetaPageInUse()
+    const stored = await MetaPage.findOneAndUpdate(
+      { ...pageScope, pageId: page.id },
+      {
+        name: page.name,
+        encryptedPageToken: tokenCipher.encrypt(page.access_token),
+        ...(legacySelected.length && { webhookSubscribed: true }),
+        ...(other && { acceptLeadsFrom: new Date() }),
+      },
+      { new: true, upsert: true, session },
+    )
+    const formScope = { ...scope, pageId: String(stored!._id) }
+    for (const form of page.forms)
+      await MetaLeadForm.updateOne(
+        { ...formScope, formId: form.id },
         {
-          name: page.name,
-          encryptedPageToken: tokenCipher.encrypt(page.access_token),
-          ...(legacySelected.length && { webhookSubscribed: true }),
+          name: form.name,
+          ...(legacySelected.includes(form.id) && { enabled: true }),
         },
-        { new: true, upsert: true, session },
+        { upsert: true, session },
       )
-      const formScope = { ...scope, pageId: String(stored!._id) }
-      for (const form of page.forms)
-        await MetaLeadForm.updateOne(
-          { ...formScope, formId: form.id },
-          {
-            name: form.name,
-            ...(legacySelected.includes(form.id) && { enabled: true }),
-          },
-          { upsert: true, session },
-        )
-      await MetaLeadForm.deleteMany(
-        { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } },
-        { session },
-      )
-      if (!state.clientId) {
-        await FacebookForm.updateMany(
-          { ...scope, pageId: page.id },
-          { selected: false },
-          { session },
-        )
-        await FacebookPage.deleteMany({ ...scope, externalId: page.id }, { session })
-      }
+    await MetaLeadForm.deleteMany(
+      { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } },
+      { session },
+    )
+    if (!state.clientId) {
+      await FacebookForm.updateMany({ ...scope, pageId: page.id }, { selected: false }, { session })
+      await FacebookPage.deleteMany({ ...scope, externalId: page.id }, { session })
     }
+    await MetaAudit.create(
+      [{ ...scope, connectionId, actorId: state.userId, action: 'page.select', target: page.id }],
+      { session },
+    )
     await MetaAdAccount.deleteMany(
       { ...pageScope, adAccountId: { $nin: accounts.map((account) => account.id) } },
       { session },
     )
+    for (const account of accounts) {
+      await MetaAdAccount.updateOne(
+        { ...pageScope, adAccountId: account.id },
+        {
+          name: account.name,
+        },
+        { upsert: true, session },
+      )
+    }
     if (!state.clientId)
       await Integration.updateOne(
         { ...scope, provider: 'facebook' },
         {
           label: 'Facebook Lead Ads',
-          expiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null,
+          expiresAt: tokenExpiresAt,
         },
         { upsert: true, session },
       )
-    for (const account of accounts)
-      await MetaAdAccount.updateOne(
-        { ...pageScope, adAccountId: account.id },
-        { name: account.name },
-        { upsert: true, session },
-      )
+    if (!stored?.webhookSubscribed) {
+      if (other?.webhookSubscribed) {
+        await graph(
+          page.id + '/subscribed_apps',
+          tokenCipher.decrypt(other.encryptedPageToken!),
+          {},
+          undefined,
+          'DELETE',
+        )
+      }
+      try {
+        await graph(
+          page.id + '/subscribed_apps',
+          page.access_token,
+          {},
+          { subscribed_fields: 'leadgen' },
+        )
+        await MetaPage.updateOne({ _id: stored!._id }, { webhookSubscribed: true }, { session })
+      } catch (error) {
+        if (other?.webhookSubscribed) {
+          await graph(
+            page.id + '/subscribed_apps',
+            tokenCipher.decrypt(other.encryptedPageToken!),
+            {},
+            { subscribed_fields: 'leadgen' },
+          )
+        }
+        throw error
+      }
+    }
   })
   publish(state.workspaceId)
-  return 'connected'
 }
 
 async function callback(req: Request, res: Response, legacy: boolean) {
   const redirect = new URL(metaSettings().settings.META_FRONTEND_REDIRECT_URL)
-  const finish = (status: string) => {
-    redirect.search = new URLSearchParams({ status }).toString()
+  const finish = (status: string, selectionId?: string) => {
+    redirect.search = new URLSearchParams({
+      status,
+      ...(selectionId && { selectionId }),
+    }).toString()
     res.redirect(redirect.href)
   }
   const state = decodeMetaState(req.query.state)
@@ -375,7 +617,8 @@ async function callback(req: Request, res: Response, legacy: boolean) {
     if (req.query.error) return finish('denied')
     const code = z.string().min(1).max(4000).safeParse(req.query.code)
     if (!code.success) return finish('invalid_code')
-    return finish(await completeOAuth(state, code.data))
+    const result = await completeOAuth(state, code.data)
+    return finish(result.status, result.selectionId)
   } catch (error) {
     if (error instanceof MetaPageInUse) return finish('page_in_use')
     return finish(error instanceof GraphError ? error.kind : 'connection_failed')

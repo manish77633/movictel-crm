@@ -185,10 +185,19 @@ integrations.post('/facebook/sync', async (req, res) => {
   await registerEvent(req.workspaceId, 'facebook-sync', eventKey, {})
   res.status(202).json({ queued: true })
 })
-export async function syncFacebook(workspaceId: string, connectionId?: string) {
+export async function syncFacebook(
+  workspaceId: string,
+  connectionId?: string,
+  range?: { from: string; to: string },
+  metaPageFilter?: string,
+) {
   const forms = connectionId ? [] : await FacebookForm.find({ workspaceId, selected: true })
   const pages = connectionId
-    ? await MetaPage.find({ workspaceId, connectionId }).lean()
+    ? await MetaPage.find({
+        workspaceId,
+        connectionId,
+        ...(metaPageFilter && { _id: metaPageFilter }),
+      }).lean()
     : await workspaceMetaPages(workspaceId)
   const canonical = await MetaLeadForm.find({
     workspaceId,
@@ -210,12 +219,18 @@ export async function syncFacebook(workspaceId: string, connectionId?: string) {
   ]
   for (const { pageId, formId, metaPageId } of sources) {
     if (!pageId || !formId) continue
-    const leads = await graphList<{ id: string }>(
+    const leads = await graphList<{ id: string; created_time?: string }>(
       formId + '/leads',
       await pageToken(workspaceId, pageId, metaPageId),
-      'id',
+      range ? 'id,created_time' : 'id',
     )
-    for (const lead of leads)
+    const selected = range
+      ? leads.filter((lead) => {
+          const created = Date.parse(lead.created_time ?? '')
+          return created >= Date.parse(range.from) && created <= Date.parse(range.to)
+        })
+      : leads
+    for (const lead of selected)
       await registerEvent(workspaceId, 'facebook', workspaceId + ':' + lead.id, {
         pageId,
         formId,

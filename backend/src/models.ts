@@ -379,6 +379,22 @@ export const MetaOAuthState = collection(
   },
   [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
 )
+export const MetaPendingConnection = collection(
+  'MetaPendingConnection',
+  {
+    selectionId: { type: String, unique: true },
+    userId: String,
+    clientId: String,
+    fbUserId: String,
+    encryptedUserToken: { type: String, select: false },
+    pages: [{ _id: false, id: String, name: String }],
+    scopes: [String],
+    tokenExpiresAt: Date,
+    expiresAt: Date,
+    usedAt: Date,
+  },
+  [[{ expiresAt: 1 }, { expireAfterSeconds: 0 }]],
+)
 export const MetaConnection = collection('MetaConnection', {
   clientId: String,
   fbUserId: { type: String, required: true },
@@ -415,6 +431,8 @@ export const MetaPage = collection(
     encryptedPageToken: { type: String, required: true, select: false },
     webhookSubscribed: { type: Boolean, default: false },
     lastWebhookAt: Date,
+    lastLeadAt: Date,
+    acceptLeadsFrom: Date,
   },
   [
     [{ workspaceId: 1, connectionId: 1, pageId: 1 }, { unique: true }],
@@ -516,6 +534,7 @@ export const models = [
   LeadDigest,
   Invitation,
   MetaOAuthState,
+  MetaPendingConnection,
   MetaDeletionReceipt,
   MetaAudit,
   MetaConnection,
