@@ -1,14 +1,16 @@
 /* Scoped values are the source of truth. Tailwind v4 exposes them via @theme. */
-.crm-landing-theme {
+.crm-landing-theme,
+.crm-workspace-theme {
   --landing-bg: #ffffff;
   --landing-surface: #f4f4f4;
   --landing-ink: #0a0a0a;
   --landing-muted: #6b6b6b;
   --landing-border: rgb(0 0 0 / 6%);
   --landing-blue: #3454f5;
+  --landing-navy: #0c153e;
   --landing-success: #2cb648;
   --landing-danger: #e63f5e;
-  --landing-dark-card: linear-gradient(180deg, #0c153e, var(--landing-blue));
+  --landing-dark-card: linear-gradient(180deg, var(--landing-navy), var(--landing-blue));
   --landing-dark-button: linear-gradient(180deg, #3a3d48 0%, #232427 50%, #1b1b1b 100%);
   --landing-radius-card: 40px;
   --landing-radius-inner: 24px;
@@ -22,6 +24,9 @@
   --landing-hero-size: clamp(44px, 6vw, 80px);
   --landing-heading-size: clamp(36px, 4.5vw, 56px);
   --landing-body-size: clamp(16px, 1.4vw, 18px);
+}
+
+.crm-landing-theme {
   color: var(--landing-ink);
   background: var(--landing-bg);
   font-family: var(--font-inter), Inter, system-ui, sans-serif;

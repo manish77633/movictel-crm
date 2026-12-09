@@ -55,7 +55,7 @@ function AccountForm() {
     }
   }
   return (
-    <main className="account">
+    <main className="account crm-workspace-theme">
       <Link href="/" className="brand">
         <AudioLines size={24} />
         movictel-crm

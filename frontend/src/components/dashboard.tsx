@@ -1,6 +1,6 @@
 'use client'
 import { useId } from 'react'
-import Image from 'next/image'
+import { SiFacebook, SiGooglesheets, SiInstagram, SiMeta } from 'react-icons/si'
 import {
   AreaChart,
   Area,
@@ -18,8 +18,6 @@ import {
   ChartNoAxesCombined,
   ChevronRight,
   CircleDot,
-  Facebook,
-  Instagram,
   MessageCircle,
   Phone,
   Pencil,
@@ -90,18 +88,20 @@ export function Avatar({ name, index = 0 }: { name: string; index?: number }) {
   )
 }
 export function Source({ name }: { name: string }) {
+  const brand = Object.hasOwn(sourceBrands, name) ? sourceBrands[name] : undefined
+  const Icon = brand?.icon ?? CircleDot
   return (
     <span className="source">
-      {name === 'Facebook' ? (
-        <Facebook size={14} />
-      ) : name === 'Instagram' ? (
-        <Instagram size={14} />
-      ) : (
-        <CircleDot size={14} />
-      )}{' '}
+      <Icon size={14} aria-hidden="true" style={brand && { color: brand.color }} />
       {name}
     </span>
   )
+}
+const sourceBrands: Record<string, { icon: typeof SiFacebook; color: string } | undefined> = {
+  Facebook: { icon: SiFacebook, color: '#0866ff' },
+  Instagram: { icon: SiInstagram, color: '#c13584' },
+  'Meta Lead Ads': { icon: SiMeta, color: '#0866ff' },
+  'Google Sheets': { icon: SiGooglesheets, color: '#188038' },
 }
 export function ContactLinks({ phone }: { phone?: string }) {
   const number = phone?.replace(/[\s().-]/g, '').replace(/^00/, '+')
@@ -212,20 +212,7 @@ export function LeadTable({
                   <div>
                     <dt>Source</dt>
                     <dd>
-                      {row.source === 'Google Sheets' ? (
-                        <span className="source">
-                          <Image
-                            src="/google-sheets-mark.png"
-                            alt=""
-                            width={14}
-                            height={14}
-                            unoptimized
-                          />
-                          {row.source}
-                        </span>
-                      ) : (
-                        <Source name={row.source} />
-                      )}
+                      <Source name={row.source} />
                     </dd>
                   </div>
                   <div>
@@ -351,7 +338,9 @@ export function LeadTable({
                 </td>
                 <td>{row.campaignSheetName || row.campaign || '—'}</td>
                 {assignees && (
-                  <td>{row.assignedTo ? assignees[row.assignedTo] || 'Assigned' : 'Unassigned'}</td>
+                  <td className="lead-assignee">
+                    {row.assignedTo ? assignees[row.assignedTo] || 'Assigned' : 'Unassigned'}
+                  </td>
                 )}
                 <td>
                   <Status value={row.status} />

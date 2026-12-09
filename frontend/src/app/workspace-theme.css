@@ -1,0 +1,473 @@
+.crm-workspace-theme {
+  --ink: #191b20;
+  --muted: #555a63;
+  --line: #e5e5e8;
+  --paper: var(--landing-bg);
+  --wash: #f5f5f6;
+  --elevated: #fafafa;
+  --blue: var(--landing-blue);
+  --blue-soft: #efeff2;
+  --radius: 17px;
+  --shadow: 0 2px 4px #17181d08, 0 10px 22px -12px #17181d25;
+  --shadow-raised: 0 3px 6px #17181d0b, 0 14px 29px -12px #17181d2b;
+  --brand-fill: linear-gradient(180deg, #27375e, var(--landing-navy));
+  --workspace-night-hover: linear-gradient(180deg, #344976, #18274e);
+  --canvas: var(--wash);
+  --workspace-heading-size: clamp(1.45rem, 2.05vw, 1.95rem);
+  color: var(--ink);
+  font-family: var(--font-inter), Inter, system-ui, sans-serif;
+  font-feature-settings: 'cv11', 'ss03';
+  text-rendering: optimizeLegibility;
+}
+
+.crm-workspace-theme.app-shell {
+  background: var(--canvas);
+}
+
+.crm-workspace-theme :is(h1, h2, h3, .brand) {
+  color: var(--ink);
+  font-family: inherit;
+  letter-spacing: -0.026em;
+}
+
+.crm-workspace-theme :is(h1, h2, h3) {
+  font-weight: 620;
+  line-height: 1.24;
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme
+  :is(h1, .app-content .page-title h1, .app-content [data-overview-refresh] .page-title h1) {
+  color: var(--ink);
+  font-size: var(--workspace-heading-size);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.crm-workspace-theme h2 {
+  font-size: 1.0625rem;
+}
+
+.crm-workspace-theme h3 {
+  font-size: 0.9375rem;
+}
+
+.crm-workspace-theme :is(strong, .form label, .top-title > span:first-of-type) {
+  font-weight: 600;
+}
+
+.crm-workspace-theme .brand {
+  font-weight: 670;
+}
+
+.crm-workspace-theme :is(.sidebar, .topbar, .mobile-tabs) {
+  background: var(--paper);
+  border-color: var(--line);
+}
+
+.crm-workspace-theme :is(.workspace-switch, .search) {
+  background: var(--wash);
+  border-color: var(--line);
+}
+
+.crm-workspace-theme .workspace-symbol {
+  background: var(--blue-soft);
+  border-color: var(--line);
+  color: var(--landing-navy);
+  font-family: inherit;
+  font-weight: 650;
+}
+
+.crm-workspace-theme :is(.sidebar nav button, .sidebar-footer > button, .mobile-tabs button) {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.crm-workspace-theme :is(.sidebar nav button.selected, .mobile-tabs button[aria-current='page']) {
+  background: var(--blue-soft);
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.crm-workspace-theme .sidebar nav button.selected {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.crm-workspace-theme .mobile-tabs button[aria-current='page'] {
+  box-shadow: inset 0 2px var(--landing-navy);
+}
+
+.crm-workspace-theme .topbar .mobile-brand > svg {
+  background: var(--brand-fill);
+}
+
+.crm-workspace-theme :is(.surface, .metrics > div, dialog) {
+  border-color: var(--line);
+  box-shadow: var(--shadow);
+}
+
+.crm-workspace-theme .metrics > div {
+  background: var(--paper);
+}
+
+.crm-workspace-theme dialog {
+  box-shadow: 0 26px 60px -22px #0c153e70;
+}
+
+.crm-workspace-theme dialog::backdrop {
+  background: #0c153e60;
+}
+
+.crm-workspace-theme .app-content .page-title:has(> div > h1) {
+  min-height: 88px;
+  padding: 16px 20px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.crm-workspace-theme .page-title > :is(.button, .toolbar) {
+  margin-inline-start: auto;
+}
+
+.crm-workspace-theme .app-content .page-title:has(> div > h1) > div:first-child {
+  flex: 1 1 12rem;
+}
+
+.crm-workspace-theme :is(.page-title p, .app-content [data-overview-refresh] .page-title p) {
+  color: var(--muted);
+}
+
+.crm-workspace-theme :is(.surface > header > svg, .integration-heading > svg, .recent-leads-icon) {
+  color: var(--blue);
+}
+
+.crm-workspace-theme .app-content [data-overview-refresh] {
+  --overview-border: var(--line);
+  --overview-text: var(--ink);
+  --overview-muted: var(--muted);
+  --overview-surface: var(--paper);
+  --overview-tint: var(--blue-soft);
+}
+
+.crm-workspace-theme
+  .app-content
+  [data-overview-refresh]
+  :is(.metrics > [data-metric], .dashboard-grid > .surface, .recent-leads) {
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+.crm-workspace-theme
+  .app-content
+  :is(.metrics > div > strong, [data-overview-refresh] .metrics [data-metric] strong) {
+  font-family: inherit;
+  font-size: clamp(1.45rem, 2.6vw, 1.88rem);
+  font-weight: 630;
+  letter-spacing: -0.045em;
+}
+
+.crm-workspace-theme :is(input, select, textarea, .lead-filter-control) {
+  border-color: var(--line);
+}
+
+.crm-workspace-theme :is(.button, .icon-button, .lead-filter-control) {
+  border-radius: 10px;
+  font-weight: 560;
+}
+
+.crm-workspace-theme :is(.button, .icon-button, .lead-filter-control):hover:not(:disabled) {
+  border-color: #d2d3d8;
+}
+
+.crm-workspace-theme .button.primary {
+  border-color: var(--landing-navy);
+  background: var(--brand-fill);
+  color: white;
+  box-shadow:
+    inset 0 1px #ffffff32,
+    0 6px 14px -7px #0c153e80;
+}
+
+.crm-workspace-theme .button.primary:hover:not(:disabled) {
+  border-color: var(--landing-navy);
+  background: var(--workspace-night-hover);
+  box-shadow:
+    inset 0 1px #ffffff39,
+    0 8px 16px -7px #0c153e85;
+}
+
+.crm-workspace-theme .text-button {
+  color: var(--ink);
+  font-weight: 570;
+}
+
+.crm-workspace-theme :is(.lead-table .customer .text-button, .pipeline-card .text-button):hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.crm-workspace-theme :is(table thead, .pipeline-column) {
+  background: #ededf0;
+}
+
+.crm-workspace-theme .surface.lead-list-surface {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.crm-workspace-theme .lead-table {
+  padding: 0 2px 8px;
+  scrollbar-color: #c9c9cf transparent;
+}
+
+.crm-workspace-theme .lead-table table {
+  border-collapse: separate;
+  border-spacing: 0 8px;
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+.crm-workspace-theme .lead-table thead,
+.crm-workspace-theme .lead-table th {
+  background: transparent;
+}
+
+.crm-workspace-theme .lead-table th {
+  padding: 2px 12px;
+  border: 0;
+  color: var(--muted);
+  font-weight: 570;
+}
+
+.crm-workspace-theme .lead-table tbody tr {
+  border-radius: 11px;
+  box-shadow:
+    0 1px 3px #17181d0a,
+    0 6px 12px -8px #17181d30;
+}
+
+.crm-workspace-theme .lead-table td {
+  padding: 10px 12px;
+  border-block: 1px solid var(--line);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme .lead-table .lead-timestamp {
+  white-space: normal;
+}
+
+.crm-workspace-theme .lead-table :is(th, .lead-phone, .lead-assignee) {
+  white-space: nowrap;
+}
+
+.crm-workspace-theme .lead-table .lead-contact-actions {
+  gap: 3px;
+}
+
+.crm-workspace-theme .lead-table .lead-contact-actions .icon-button {
+  min-width: 29px;
+  min-height: 29px;
+  padding: 4px;
+}
+
+.crm-workspace-theme .lead-table td:first-child {
+  border-inline-start: 1px solid var(--line);
+  border-start-start-radius: 11px;
+  border-end-start-radius: 11px;
+}
+
+.crm-workspace-theme .lead-table td:last-child {
+  border-inline-end: 1px solid var(--line);
+  border-start-end-radius: 11px;
+  border-end-end-radius: 11px;
+}
+
+.crm-workspace-theme .lead-table tbody tr:is(:hover, :focus-within) td {
+  background: var(--elevated);
+}
+
+.crm-workspace-theme .lead-table .customer {
+  min-width: 120px;
+  max-width: 245px;
+}
+
+.crm-workspace-theme .lead-table .customer :is(.text-button, small) {
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme .lead-table .customer .text-button {
+  color: var(--ink);
+  text-align: start;
+}
+
+.crm-workspace-theme .lead-table .customer small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.crm-workspace-theme .lead-list-surface .pagination {
+  border: 0;
+}
+
+.crm-workspace-theme .pipeline {
+  scrollbar-color: #c9c9cf transparent;
+  overscroll-behavior-inline: contain;
+}
+
+.crm-workspace-theme .pipeline-column {
+  min-width: 0;
+  border-radius: 15px;
+}
+
+.crm-workspace-theme .pipeline-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 5px 4px;
+  min-width: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-raised);
+}
+
+.crm-workspace-theme .pipeline-card :is(button, .pipeline-lead-heading, .pipeline-desktop-heading) {
+  min-width: 0;
+}
+
+.crm-workspace-theme .pipeline-card :is(.pipeline-desktop-heading, .pipeline-lead-heading) {
+  min-height: 30px;
+  padding-inline-end: 0;
+}
+
+.crm-workspace-theme .pipeline-card .avatar {
+  flex-shrink: 0;
+}
+
+.crm-workspace-theme .pipeline-card .text-button {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 580;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme .pipeline-card :is(.text-button, .lead-row-name > strong) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.crm-workspace-theme .pipeline-card .lead-row-heading {
+  min-height: 30px;
+  padding-block: 0;
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme .pipeline-card .drag {
+  position: static;
+  width: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 4px;
+}
+
+.crm-workspace-theme .pipeline-card > :is(p, .source, .lead-timestamp, select) {
+  grid-column: 1 / -1;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.crm-workspace-theme .pipeline-card > :is(p, .source, .lead-timestamp) {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.crm-workspace-theme .pipeline-card .lead-timestamp small {
+  font-size: 10.5px;
+}
+
+.crm-workspace-theme .pipeline-card select {
+  margin-top: 3px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .crm-workspace-theme :is(.button, .icon-button, .sidebar nav button, .mobile-tabs button) > svg {
+    transition: transform 160ms ease-out;
+  }
+
+  .crm-workspace-theme
+    :is(.button, .icon-button, .sidebar nav button, .mobile-tabs button):not(:disabled):is(
+      :hover,
+      :focus-visible
+    )
+    > svg {
+    transform: translateY(-2px);
+  }
+
+  @supports (animation-timeline: view()) {
+    .crm-workspace-theme :is(.surface > header > svg, .integration-heading > svg) {
+      animation: workspace-section-icon linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 85%;
+    }
+  }
+}
+
+@keyframes workspace-section-icon {
+  from {
+    transform: translateY(4px);
+    opacity: 0.55;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  .crm-workspace-theme .app-content .page-title:has(> div > h1) {
+    min-height: 0;
+    padding: 12px 14px;
+  }
+
+  .crm-workspace-theme .mobile-leads {
+    display: grid;
+    gap: 9px;
+  }
+
+  .crm-workspace-theme .mobile-leads > li {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--paper);
+    box-shadow: var(--shadow);
+  }
+
+  .crm-workspace-theme .mobile-lead-filters .lead-filter-control {
+    background: var(--paper);
+  }
+
+  .crm-workspace-theme .mobile-lead-filters .lead-filter-control[data-filter-active='true'] {
+    background: var(--blue-soft);
+    border-color: var(--line);
+  }
+
+  .crm-workspace-theme .mobile-lead-filters .lead-filter-control svg {
+    color: var(--muted);
+  }
+
+  .crm-workspace-theme :is(.sidebar, .mobile-tabs) {
+    background: var(--paper);
+  }
+}
