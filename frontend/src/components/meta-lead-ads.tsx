@@ -39,6 +39,19 @@ type Mapping = { stage: string; eventName: string; enabled: boolean }
 type Failure = { _id: string; formId: string; errorClass: string }
 type ConnectionList = { configured: false } | { configured: true; rows: Connection[] }
 
+type DeliveryStats = { count: number; p50Ms: number | null; p95Ms: number | null }
+type DeliveryMetrics = DeliveryStats & { poller: DeliveryStats }
+
+function LatencySummary({ label, stats }: { label: string; stats: DeliveryStats }) {
+  return (
+    <p>
+      {label} · {stats.count} sampled leads
+      {stats.p50Ms !== null && ' · p50 ' + (stats.p50Ms / 1000).toFixed(1) + 's'}
+      {stats.p95Ms !== null && ' · p95 ' + (stats.p95Ms / 1000).toFixed(1) + 's'}
+    </p>
+  )
+}
+
 type MetaAuditEntry = {
   _id: string
   workspaceId: string
@@ -142,18 +155,17 @@ export function MetaLeadAds({
     pages: (Page & { connectionId: string })[]
     audit: MetaAuditEntry[]
     nextCursor: string | null
-    delivery: { count: number; p50Ms: number | null; p95Ms: number | null }
+    delivery: DeliveryMetrics
   }>(
     scope,
     '/meta/overview' + (overviewCursor.length ? '?cursor=' + overviewCursor.at(-1) : ''),
     crmAdmin,
   )
-  const deliveryHealth = useApi<{
-    count: number
-    p50Ms: number | null
-    p95Ms: number | null
-    redis: string
-  }>(scope, root + '/delivery-health', enabled)
+  const deliveryHealth = useApi<DeliveryMetrics & { redis: string }>(
+    scope,
+    root + '/delivery-health',
+    enabled,
+  )
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
   const forms = useApi<LeadForm[]>(scope, root + '/forms', enabled)
   const datasets = useApi<Dataset[]>(scope, root + '/datasets', enabled && manager)
@@ -217,12 +229,15 @@ export function MetaLeadAds({
       {overview.data && (
         <details>
           <summary>Meta connections across workspaces</summary>
-          {overview.data.delivery.count > 0 && (
-            <p>
-              Recent delivery across workspaces · p50{' '}
-              {((overview.data.delivery.p50Ms ?? 0) / 1000).toFixed(1)}s · p95{' '}
-              {((overview.data.delivery.p95Ms ?? 0) / 1000).toFixed(1)}s
-            </p>
+          <LatencySummary
+            label="Webhook latency across workspaces"
+            stats={overview.data.delivery}
+          />
+          {overview.data.delivery.poller && (
+            <LatencySummary
+              label="Poller latency across workspaces"
+              stats={overview.data.delivery.poller}
+            />
           )}
           <div className="toolbar">
             <button
@@ -487,14 +502,13 @@ export function MetaLeadAds({
             </a>
           </p>
           {deliveryHealth.data && (
-            <p>
-              Delivery {deliveryHealth.data.redis} · {deliveryHealth.data.count} recent webhook
-              leads
-              {deliveryHealth.data.p50Ms !== null &&
-                ' · p50 ' + (deliveryHealth.data.p50Ms / 1000).toFixed(1) + 's'}
-              {deliveryHealth.data.p95Ms !== null &&
-                ' · p95 ' + (deliveryHealth.data.p95Ms / 1000).toFixed(1) + 's'}
-            </p>
+            <>
+              <p>Delivery {deliveryHealth.data.redis}</p>
+              <LatencySummary label="Webhook latency" stats={deliveryHealth.data} />
+              {deliveryHealth.data.poller && (
+                <LatencySummary label="Poller latency" stats={deliveryHealth.data.poller} />
+              )}
+            </>
           )}
           <h3>Pages and forms</h3>
           <p>The first automatic poll checks the last 15 minutes.</p>

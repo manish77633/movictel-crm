@@ -126,7 +126,7 @@ metaManagement.get('/overview', async (req, res) => {
       .sort('-createdAt')
       .limit(100)
       .lean(),
-    recentDeliveryLatency({ workspaceId }),
+    deliveryLatencies({ workspaceId }),
   ])
   res.json({
     delivery,
@@ -235,10 +235,13 @@ export async function withMetaLease<T>(
 }
 
 const root = '/connections/:connectionId'
-async function recentDeliveryLatency(scope: { workspaceId?: string; metaConnectionId?: string }) {
+type DeliveryScope = { workspaceId?: string; metaConnectionId?: string }
+
+async function recentDeliveryLatency(scope: DeliveryScope, source: 'webhook' | 'poller') {
   const rows = await Lead.find({
-    ...scope,
-    metaIntakeSource: 'webhook',
+    ...(scope.workspaceId && { workspaceId: scope.workspaceId }),
+    ...(scope.metaConnectionId && { metaConnectionId: scope.metaConnectionId }),
+    metaIntakeSource: source,
     metaSavedAt: { $type: 'date' },
     metaCreatedAt: { $type: 'date' },
   })
@@ -257,9 +260,17 @@ async function recentDeliveryLatency(scope: { workspaceId?: string; metaConnecti
   return { count: durations.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95) }
 }
 
+async function deliveryLatencies(scope: DeliveryScope) {
+  const [webhook, poller] = await Promise.all([
+    recentDeliveryLatency(scope, 'webhook'),
+    recentDeliveryLatency(scope, 'poller'),
+  ])
+  return { ...webhook, poller }
+}
+
 metaManagement.get(root + '/delivery-health', async (req, res) => {
   const connection = await visibleMetaConnection(req)
-  const metrics = await recentDeliveryLatency({
+  const metrics = await deliveryLatencies({
     workspaceId: connection.workspaceId,
     metaConnectionId: String(connection._id),
   })

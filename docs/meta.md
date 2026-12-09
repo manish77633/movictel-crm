@@ -19,6 +19,8 @@ The API acknowledges valid deliveries after writing the IDs to MariaDB. When Red
 
 For a direct Express endpoint keep `TRUST_PROXY=0`. For a proxied endpoint, prefer a comma-separated list of trusted proxy CIDRs in `TRUST_PROXY`. A numeric value trusts exactly that many hops and requires a fixed path and an edge that strips or overwrites incoming forwarded headers. Hostinger ingress and Next.js can introduce different hops depending on the entry point. Verify the actual chain and restrict direct API access before enabling numeric trust for multiple hops. The local proxy test proves byte preservation and independent client IP buckets for the tested topology. The deployed ingress chain still needs verification.
 
+The health panel reports webhook and poller create-to-save p50/p95 separately, sampling up to 500 recent leads per source and excluding manual backfills. Use 2-10 seconds as a staging target for webhook delivery and first browser render. Meta dispatch, network, queue and browser delays affect the result. Mock webhook-to-database timings are local regression checks.
+
 ### API and legacy credentials
 
 Use the authenticated session and `x-workspace-id` for management calls. A CRM admin can pass `clientId` as the workspace client owner's membership ID. Eligible client owners use their own membership.

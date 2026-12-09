@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import mysql, { type RowDataPacket } from 'mysql2/promise'
@@ -283,7 +285,7 @@ test(
         }
         if (path === '907' && unavailableLeadFetches++ < 4)
           return Response.json({ error: { code: 100, error_subcode: 33 } }, { status: 404 })
-        if (['905', '906', '907', '908'].includes(path))
+        if (['905', '906', '907', '908', '909'].includes(path))
           return json({
             id: path,
             form_id: '20',
@@ -566,6 +568,51 @@ test(
         },
       )
 
+      await t.test(
+        'Rejected webhook subscription rolls back the new connection, Page, forms and audit writes',
+        async () => {
+          otherPageFailure = 'subscription'
+          const receipt = 's'.repeat(43)
+          await MetaPendingConnection.create({
+            selectionId: receipt,
+            workspaceId: foreignWorkspace,
+            clientId: null,
+            userId: foreign.userId,
+            fbUserId: '9999',
+            pages: [{ id: '13', name: 'Other Page' }],
+            encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+            scopes: requiredScopes,
+            expiresAt: new Date(Date.now() + 60_000),
+          })
+          const before = graphCalls.length
+          const response = await request('/meta/oauth/selections/' + receipt, foreign, 'POST', {
+            pageIds: ['13'],
+          })
+          assert.equal(response.status, 200)
+          assert.equal((await response.json()).results[0].status, 'subscription_failed')
+          assert.deepEqual(
+            graphCalls
+              .slice(before)
+              .filter(({ path }) => path === '13/subscribed_apps')
+              .map(({ method }) => method),
+            ['POST'],
+          )
+          assert.equal(
+            await MetaConnection.exists({ workspaceId: foreignWorkspace, fbUserId: '9999' }),
+            null,
+          )
+          assert.equal(await MetaPage.exists({ workspaceId: foreignWorkspace, pageId: '13' }), null)
+          assert.equal(
+            await MetaLeadForm.exists({ workspaceId: foreignWorkspace, formId: '24' }),
+            null,
+          )
+          assert.equal(
+            await MetaAudit.exists({ workspaceId: foreignWorkspace, target: '13' }),
+            null,
+          )
+          assert.equal(await MetaPendingConnection.exists({ selectionId: receipt }), null)
+        },
+      )
       await t.test(
         'Database failure after webhook subscription rolls back the Page and unsubscribes',
         async () => {
@@ -1242,6 +1289,81 @@ test(
         },
       )
       await t.test(
+        'Scanner recovers a signed webhook after the acknowledging receiver process is killed',
+        async () => {
+          const childSource = `
+          import { createServer } from 'node:http'
+          import * as application from ${JSON.stringify(new URL('./app.ts', import.meta.url).href)}
+          import * as database from ${JSON.stringify(new URL('./database.ts', import.meta.url).href)}
+          import * as collections from ${JSON.stringify(new URL('./models.ts', import.meta.url).href)}
+          await (database.default ?? database).connectDatabase(
+            (collections.default ?? collections).models, process.env.META_TEST_RECEIVER_DATABASE, false,
+          )
+          const receiver = createServer((application.default ?? application).app)
+          receiver.listen(0, '127.0.0.1', () => process.send(receiver.address().port))
+        `
+          const child = spawn(
+            process.execPath,
+            ['--import', 'tsx', '--input-type=module', '-e', childSource],
+            {
+              env: { ...process.env, META_TEST_RECEIVER_DATABASE: db.href },
+              stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+            },
+          )
+          const exited = once(child, 'exit')
+          // The child runs the HTTP app with no dispatcher or scanner, leaving the ACKed row pending.
+          try {
+            const [port] = await Promise.race([
+              once(child, 'message', { signal: AbortSignal.timeout(15000) }),
+              exited.then(([code]) => {
+                throw new Error('Test receiver exited before listening: ' + code)
+              }),
+            ])
+            assert.equal(typeof port, 'number')
+            const body = JSON.stringify({
+              object: 'page',
+              entry: [
+                {
+                  changes: [
+                    {
+                      field: 'leadgen',
+                      value: { page_id: '10', form_id: '20', leadgen_id: '909' },
+                    },
+                  ],
+                },
+              ],
+            })
+            const signature =
+              'sha256=' +
+              createHmac('sha256', process.env.META_APP_SECRET!).update(body).digest('hex')
+            const response = await http('http://127.0.0.1:' + port + '/api/v1/webhooks/facebook', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature },
+              body,
+            })
+            assert.equal(response.status, 200)
+            await response.text()
+            assert.equal(
+              (await WebhookEvent.findOne({ eventKey: workspace + ':909' }))?.status,
+              'pending',
+            )
+            assert.equal(await Lead.exists({ workspaceId: workspace, metaLeadId: '909' }), null)
+          } finally {
+            child.kill('SIGKILL')
+            await exited
+          }
+          // Recover from the same MariaDB queue in this independent process.
+          await drainMetaEvents()
+          await drainMetaEvents()
+          assert.equal(
+            (await WebhookEvent.findOne({ eventKey: workspace + ':909' }))?.status,
+            'processed',
+          )
+          assert.equal(await Lead.countDocuments({ workspaceId: workspace, metaLeadId: '909' }), 1)
+          await Lead.deleteOne({ workspaceId: workspace, metaLeadId: '909' })
+        },
+      )
+      await t.test(
         'Lead not yet visible in Graph retries at 2, 5, 15 and 60 seconds and then imports',
         async () => {
           assert.equal((await deliver('907')).status, 200)
@@ -1276,6 +1398,16 @@ test(
             (await MetaLeadForm.findById(form._id))?.nextPollAt?.getTime(),
             now.getTime() + 600000,
           )
+          const health = await request(root + '/delivery-health', clientA)
+          assert.equal(health.status, 200)
+          const metrics = await health.json()
+          assert.equal(metrics.count, 0)
+          assert.equal(metrics.p50Ms, null)
+          assert.equal(metrics.poller.count, 1)
+          assert.ok(metrics.poller.p50Ms >= 0)
+          assert.equal(metrics.poller.p95Ms, metrics.poller.p50Ms)
+          const overview = await (await request('/meta/overview', owner)).json()
+          assert.deepEqual(overview.delivery.poller, metrics.poller)
           await Lead.deleteOne({ _id: saved?._id })
           await Notification.deleteMany({ text: { $regex: '^Meta polling recovered' } })
         },
@@ -1389,6 +1521,16 @@ test(
       assert.equal(await MetaPage.countDocuments({ workspaceId: workspace }), 0)
       assert.equal(await MetaLeadForm.countDocuments({ workspaceId: workspace }), 0)
       assert.equal(await Lead.countDocuments({ workspaceId: workspace }), 2)
+      await t.test(
+        'Client owner receives 403 from overview including workspace filters',
+        async () => {
+          for (const path of ['/meta/overview', '/meta/overview?workspaceId=' + workspace]) {
+            const result = await request(path, clientA)
+            assert.equal(result.status, 403)
+            assert.deepEqual(await result.json(), { error: 'CRM admin access required.' })
+          }
+        },
+      )
       await t.test(
         'CRM admin reads complete token-free Meta audit history with actor, time, workspace and Page',
         async () => {
