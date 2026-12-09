@@ -38,6 +38,15 @@ type Mapping = { stage: string; eventName: string; enabled: boolean }
 type Failure = { _id: string; formId: string; errorClass: string }
 type ConnectionList = { configured: false } | { configured: true; rows: Connection[] }
 
+type MetaAuditEntry = {
+  _id: string
+  workspaceId: string
+  actorId: string
+  action: string
+  target?: string
+  createdAt: string
+}
+
 const connectionsPath = '/meta/connections'
 export const metaReturnWorkspaceKey = 'movictel-meta-return-workspace'
 
@@ -118,19 +127,25 @@ export function MetaLeadAds({
   const connection = connectionRows?.find((row) => row._id === selection) ?? connectionRows?.[0]
   const root = connectionsPath + '/' + (connection?._id ?? '')
   const enabled = Boolean(connection)
+  const [overviewCursor, setOverviewCursor] = useState<string[]>([])
+  const [auditQuery, setAuditQuery] = useState('')
+  const [auditError, setAuditError] = useState('')
+  const audit = useApi<{ rows: MetaAuditEntry[]; truncated: boolean }>(
+    scope,
+    '/meta/audit?' + auditQuery,
+    crmAdmin && !!auditQuery,
+  )
   const overview = useApi<{
     workspaces: { _id: string; name: string }[]
     connections: { _id: string; workspaceId: string; status: string; health: string }[]
     pages: (Page & { connectionId: string })[]
-    audit: {
-      _id: string
-      workspaceId: string
-      actorId: string
-      action: string
-      target?: string
-      createdAt: string
-    }[]
-  }>(scope, '/meta/overview', crmAdmin)
+    audit: MetaAuditEntry[]
+    nextCursor: string | null
+  }>(
+    scope,
+    '/meta/overview' + (overviewCursor.length ? '?cursor=' + overviewCursor.at(-1) : ''),
+    crmAdmin,
+  )
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
   const forms = useApi<LeadForm[]>(scope, root + '/forms', enabled)
   const datasets = useApi<Dataset[]>(scope, root + '/datasets', enabled && manager)
@@ -194,6 +209,25 @@ export function MetaLeadAds({
       {overview.data && (
         <details>
           <summary>Meta connections across workspaces</summary>
+          <div className="toolbar">
+            <button
+              className="button"
+              disabled={!overviewCursor.length}
+              onClick={() => setOverviewCursor(overviewCursor.slice(0, -1))}
+            >
+              Previous workspaces
+            </button>
+            <button
+              className="button"
+              disabled={!overview.data.nextCursor}
+              onClick={() => {
+                if (overview.data?.nextCursor)
+                  setOverviewCursor([...overviewCursor, overview.data.nextCursor])
+              }}
+            >
+              Next workspaces
+            </button>
+          </div>
           <ul className="row-list">
             {overview.data.connections.map((row) => (
               <li key={row._id}>
@@ -222,8 +256,61 @@ export function MetaLeadAds({
       {overview.data && (
         <details>
           <summary>Recent Meta audit activity</summary>
+          <form
+            className="toolbar"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const fields = new FormData(event.currentTarget)
+              const range = new URLSearchParams()
+              const from = fields.get('from')
+              const to = fields.get('to')
+              if (from) range.set('from', new Date(String(from)).toISOString())
+              if (to) range.set('to', new Date(String(to)).toISOString())
+              setAuditQuery(range.toString())
+            }}
+          >
+            <label>
+              From
+              <input name="from" type="datetime-local" />
+            </label>
+            <label>
+              To
+              <input name="to" type="datetime-local" />
+            </label>
+            <button className="button">Filter</button>
+            <button
+              type="button"
+              className="button"
+              onClick={async () => {
+                setAuditError('')
+                try {
+                  const filters = new URLSearchParams(auditQuery)
+                  filters.set('format', 'csv')
+                  const response = await apiRequest('/meta/audit?' + filters, scope)
+                  if (!response.ok) throw new Error('Could not download Meta audit activity.')
+                  const href = URL.createObjectURL(await response.blob())
+                  const download = document.createElement('a')
+                  download.href = href
+                  download.download = 'meta-audit.csv'
+                  download.click()
+                  setTimeout(() => URL.revokeObjectURL(href), 1000)
+                  if (response.headers.get('x-export-truncated') === 'true')
+                    setAuditError(
+                      'Export capped at 1,000 rows. Choose a narrower date range for the rest.',
+                    )
+                } catch {
+                  setAuditError('Could not download Meta audit activity.')
+                }
+              }}
+            >
+              Download CSV
+            </button>
+          </form>
+          {(auditError || audit.error) && <p role="alert">{auditError || audit.error?.message}</p>}
+          {audit.data?.truncated && <p>Showing the first 100 matching audit entries.</p>}
+
           <ul className="row-list">
-            {overview.data.audit.map((entry) => (
+            {(auditQuery ? (audit.data?.rows ?? []) : overview.data.audit).map((entry) => (
               <li key={entry._id}>
                 <strong>{entry.action}</strong>
                 <span>

@@ -146,7 +146,7 @@ test(
       let scopes = requiredScopes.slice(1)
       let health = { is_valid: true, expires_at: Math.floor(Date.now() / 1000) + 30 * 86_400 }
       let failSubscribe = false
-      let otherPageFailure: 'transient' | 'invalid' | 'subscription' = 'transient'
+      let otherPageFailure: 'transient' | 'invalid' | 'subscription' | 'database' = 'transient'
       let adAccountAttempts = 0
       let pollMode: 'off' | 'overlap' | 'failed' = 'off'
       let refreshed = false
@@ -228,7 +228,7 @@ test(
           if (otherPageFailure === 'invalid') return json({ data: [{ id: 'not-a-meta-id' }] })
           return json({ data: [{ id: '24', name: 'Other Page form' }] })
         }
-        if (path === '13/subscribed_apps') return json({ success: false })
+        if (path === '13/subscribed_apps') return json({ success: otherPageFailure === 'database' })
         if (path === '12/leadgen_forms')
           return Response.json({ error: { code: 200 } }, { status: 403 })
         if (path === '11/leadgen_forms')
@@ -387,11 +387,11 @@ test(
       )
 
       scopes = [...requiredScopes]
-      const success = await start(owner, clientA.memberId)
-      assert.deepEqual((await Promise.all([callback(success), callback(success)])).sort(), [
-        'invalid_state',
-        'select_pages',
-      ])
+      const success = await start(clientA)
+      assert.deepEqual(
+        (await Promise.all([callback(success, clientA), callback(success, clientA)])).sort(),
+        ['invalid_state', 'select_pages'],
+      )
       const pending = '/meta/oauth/selections/' + selectionId
       await t.test(
         'Page selection rejects foreign, unauthorized, and undiscovered Pages without storing tokens',
@@ -464,10 +464,20 @@ test(
         },
       )
       await t.test(
-        'Confirm saves accessible Pages and reports the restricted Page name and fix',
+        'Parallel confirms claim once, subscribe once and report the restricted Page name and fix',
         async () => {
-          const confirm = await request(pending, owner, 'POST', { pageIds: ['10', '12'] })
-          assert.equal(confirm.status, 200, await confirm.clone().text())
+          const confirms = await Promise.all([
+            request(pending, owner, 'POST', { pageIds: ['10', '12'] }),
+            request(pending, owner, 'POST', { pageIds: ['10', '12'] }),
+          ])
+          assert.deepEqual(confirms.map((response) => response.status).sort(), [200, 404])
+          const confirm = confirms.find((response) => response.ok)!
+          assert.equal(
+            graphCalls.filter(
+              ({ path, method }) => path === '10/subscribed_apps' && method === 'POST',
+            ).length,
+            1,
+          )
           assert.deepEqual((await confirm.json()).results, [
             { id: '10', name: 'Page', status: 'saved' },
             {
@@ -484,6 +494,18 @@ test(
             await MetaConnection.exists({ workspaceId: workspace, clientId: clientA.memberId }),
           )
           assert.equal(await MetaConnection.exists({ workspaceId: foreignWorkspace }), null)
+        },
+      )
+      await t.test(
+        'Admin confirming a client pending selection is recorded as the audit actor',
+        async () => {
+          const record = await MetaAudit.findOne({
+            action: 'page.select',
+            workspaceId: workspace,
+            target: '10',
+          })
+          assert.equal(record?.actorId, owner.userId)
+          assert.notEqual(record?.actorId, clientA.userId)
         },
       )
       await t.test('Used pending selection cannot be replayed', async () => {
@@ -532,6 +554,43 @@ test(
         },
       )
 
+      await t.test(
+        'Database failure after webhook subscription rolls back the Page and unsubscribes',
+        async () => {
+          otherPageFailure = 'database'
+          const path = '/meta/oauth/selections/' + 'd'.repeat(43)
+          await MetaPendingConnection.create({
+            selectionId: 'd'.repeat(43),
+            workspaceId: workspace,
+            clientId: clientA.memberId,
+            userId: owner.userId,
+            fbUserId: '456',
+            pages: [{ id: '13', name: 'Other Page' }],
+            encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+            scopes: requiredScopes,
+            expiresAt: new Date(Date.now() + 60_000),
+          })
+          const update = MetaPage.updateOne
+          MetaPage.updateOne = (() => {
+            throw new Error('Simulated database write failure')
+          }) as typeof update
+          const start = graphCalls.length
+          try {
+            assert.equal((await request(path, owner, 'POST', { pageIds: ['13'] })).status, 500)
+          } finally {
+            MetaPage.updateOne = update
+          }
+          assert.deepEqual(
+            graphCalls
+              .slice(start)
+              .filter(({ path }) => path === '13/subscribed_apps')
+              .map(({ method }) => method),
+            ['POST', 'DELETE'],
+          )
+          assert.equal(await MetaPage.exists({ pageId: '13' }), null)
+          assert.equal(await MetaLeadForm.exists({ formId: '24' }), null)
+        },
+      )
       await MetaPage.updateOne(
         { workspaceId: workspace, pageId: '10' },
         { webhookSubscribed: false },
@@ -1231,6 +1290,41 @@ test(
           }
           assertNoCredentials(JSON.stringify(audit))
           assert.equal((await request('/meta/overview', clientA)).status, 403)
+        },
+      )
+      await t.test(
+        'Overview bounds workspace pages, sanitizes health and exports only authorized audit CSV',
+        async () => {
+          const first = await (await request('/meta/overview?limit=1', owner)).json()
+          assert.equal(first.workspaces.length, 1)
+          const second = await (
+            await request('/meta/overview?limit=1&cursor=' + first.nextCursor, owner)
+          ).json()
+          assert.equal(second.workspaces.length, 1)
+          assert.notEqual(first.workspaces[0]._id, second.workspaces[0]._id)
+          const corrupt = await MetaConnection.create({
+            workspaceId: workspace,
+            fbUserId: '999',
+            createdBy: owner.userId,
+            encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+            health: 'raw graph fragment',
+          })
+          const payload = await (
+            await request('/meta/overview?workspaceId=' + workspace, owner)
+          ).json()
+          assert.equal(
+            payload.connections.find((row: { _id: string }) => row._id === String(corrupt._id))
+              .health,
+            'unknown',
+          )
+          await MetaConnection.deleteOne({ _id: corrupt._id })
+          const csvPath = '/meta/audit?format=csv&workspaceId=' + workspace
+          assert.equal((await request(csvPath, clientA)).status, 403)
+          const exported = await request(csvPath, owner)
+          assert.match(exported.headers.get('content-type')!, /text\/csv/)
+          assert.match(await exported.text(), /connection.disconnect/)
+          const future = await request('/meta/audit?from=2090-01-01T00:00:00Z', owner)
+          assert.deepEqual(await future.json(), { rows: [], truncated: false })
         },
       )
       await t.test(

@@ -36,7 +36,7 @@ import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
 metaManagement.use(
-  ['/oauth/start', '/oauth/result', '/oauth/selections', '/connections', '/overview'],
+  ['/oauth/start', '/oauth/result', '/oauth/selections', '/connections', '/overview', '/audit'],
   requireMeta,
   authenticate,
   workspaced,
@@ -69,20 +69,50 @@ metaManagement.get('/oauth/result', async (req, res) => {
   res.json({ missingScopes: result?.missingScopes ?? [] })
 })
 
-metaManagement.get('/overview', async (req, res) => {
+const overviewQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: id.optional(),
+  workspaceId: id.optional(),
+})
+
+const safeHealth = z.enum(['valid', 'expiring', 'invalid'])
+
+async function requireOverviewAdmin(req: Request) {
   if (!(await metaAccess(req.workspaceId, req.userId)).admin)
     return failure(403, 'CRM admin access required.')
-  const [workspaces, connections, pages, forms, mappings, events, audit] = await Promise.all([
-    Workspace.find({}).select('name archivedAt').lean(),
-    MetaConnection.find({}).select('workspaceId clientId fbUserId status health').lean(),
-    MetaPage.find({})
+}
+
+metaManagement.get('/overview', async (req, res) => {
+  await requireOverviewAdmin(req)
+  const { limit, cursor, workspaceId } = overviewQuery.parse(req.query)
+  const workspaces = await Workspace.find({
+    ...(workspaceId ? { _id: workspaceId } : cursor ? { _id: { $gt: cursor } } : {}),
+  })
+    .select('name archivedAt')
+    .sort('_id')
+    .limit(limit + 1)
+    .lean()
+  const more = workspaces.length > limit
+  if (more) workspaces.pop()
+  const scope = { workspaceId: { $in: workspaces.map((row) => String(row._id)) } }
+  const [connections, pages, forms, mappings, events, audit] = await Promise.all([
+    MetaConnection.find(scope)
+      .select('workspaceId clientId fbUserId status health')
+      .limit(100)
+      .lean(),
+    MetaPage.find(scope)
       .select('workspaceId connectionId pageId name webhookSubscribed lastWebhookAt lastLeadAt')
+      .limit(100)
       .lean(),
-    MetaLeadForm.find({})
+    MetaLeadForm.find(scope)
       .select('workspaceId pageId formId name enabled campaignConnectionId')
+      .limit(100)
       .lean(),
-    MetaStageEventMapping.find({}).select('workspaceId stage eventName enabled').lean(),
-    WebhookEvent.find({ provider: { $in: ['facebook', 'facebook-sync'] } })
+    MetaStageEventMapping.find(scope)
+      .select('workspaceId stage eventName enabled')
+      .limit(100)
+      .lean(),
+    WebhookEvent.find({ ...scope, provider: { $in: ['facebook', 'facebook-sync'] } })
       .select('workspaceId provider status errorClass createdAt')
       .sort('-createdAt')
       .limit(100)
@@ -93,7 +123,62 @@ metaManagement.get('/overview', async (req, res) => {
       .limit(100)
       .lean(),
   ])
-  res.json({ workspaces, connections, pages, forms, mappings, events, audit })
+  res.json({
+    workspaces,
+    pages,
+    forms,
+    mappings,
+    events,
+    audit,
+    connections: connections.map((row) => ({
+      ...row,
+      health: safeHealth.safeParse(row.health).data ?? 'unknown',
+    })),
+    nextCursor: !workspaceId && more ? String(workspaces.at(-1)!._id) : null,
+  })
+})
+
+metaManagement.get('/audit', async (req, res) => {
+  await requireOverviewAdmin(req)
+  const { from, to, format, workspaceId } = z
+    .object({
+      from: z.iso.datetime().optional(),
+      to: z.iso.datetime().optional(),
+      format: z.enum(['json', 'csv']).default('json'),
+      workspaceId: id.optional(),
+    })
+    .strict()
+    .parse(req.query)
+  if (from && to && from > to) return failure(400, 'Choose a valid audit date range.')
+  const limit = format === 'csv' ? 1000 : 100
+  const query = {
+    ...(workspaceId && { workspaceId }),
+    ...((from || to) && {
+      createdAt: { ...(from && { $gte: new Date(from) }), ...(to && { $lte: new Date(to) }) },
+    }),
+  }
+  const rows = await MetaAudit.find(query)
+    .select('createdAt action actorId workspaceId connectionId target')
+    .sort('-createdAt')
+    .limit(limit + 1)
+    .lean()
+  const truncated = rows.length > limit
+  if (truncated) rows.pop()
+  if (format === 'json') return res.json({ rows, truncated })
+  const csvField = (value: unknown) => {
+    const text = value instanceof Date ? value.toISOString() : String(value ?? '')
+    return '"' + (/^\s*[=+@-]/.test(text) ? "'" : '') + text.replaceAll('"', '""') + '"'
+  }
+  const csv = rows.map((row) =>
+    [row.createdAt, row.action, row.actorId, row.workspaceId, row.connectionId, row.target]
+      .map(csvField)
+      .join(','),
+  )
+  res
+    .set('X-Export-Truncated', String(truncated))
+    .attachment('meta-audit.csv')
+    .type('text/csv')
+    .send(['createdAt,action,actorId,workspaceId,connectionId,pageId', ...csv].join('\r\n'))
 })
 
 metaManagement.get('/connections', async (req, res) => {

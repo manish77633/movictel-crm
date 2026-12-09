@@ -16,6 +16,10 @@ import { drainMetaEvents } from './incoming.js'
 import { syncDueMetaForms } from './meta-poll.js'
 import { metaConfig } from './meta-config.js'
 
+process.on('unhandledRejection', () => {
+  log.error({ subsystem: 'background' }, 'Unhandled background rejection')
+})
+
 required('ACCESS_SECRET')
 await connectDatabase(models)
 await bootstrapAdmin()

@@ -1,3 +1,4 @@
+import { GraphError } from './graph.js'
 import express from 'express'
 import cookieParser from 'cookie-parser'
 import helmet from 'helmet'
@@ -164,6 +165,18 @@ app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.' })
 })
 const handle: express.ErrorRequestHandler = (error, req, res, _next) => {
+  if (res.headersSent) return _next(error)
+  if (error instanceof GraphError) {
+    const messages = {
+      token_expired: 'Meta access expired. Reconnect and try again.',
+      permission_missing: 'Meta permission is missing. Review access and reconnect.',
+      rate_limited: 'Meta is limiting requests. Try again shortly.',
+      transient: 'Meta is temporarily unavailable. Try again shortly.',
+      provider_error: 'Meta did not return a valid response.',
+    }
+    res.status(502).json({ error: messages[error.kind], code: error.kind })
+    return
+  }
   if (error instanceof ZodError) {
     res.status(400).json({
       error: 'Check ' + (error.issues[0]?.path.join('.') || 'the fields') + ' and try again.',

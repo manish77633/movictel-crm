@@ -4,6 +4,7 @@ import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { env, required } from './config.js'
 import { transaction } from './database.js'
+import { log } from './logging.js'
 import { graph, graphList, tokenResult, GraphError, setLeadgenSubscription } from './graph.js'
 import { metaConfig } from './meta-config.js'
 import {
@@ -397,180 +398,208 @@ async function savePage(
   const { tokenCipher } = metaSettings()
   const scope = { workspaceId: state.workspaceId }
   await metaAccess(state.workspaceId, state.userId, state.clientId)
-  await transaction(async (session) => {
-    if (!(await Workspace.exists({ _id: state.workspaceId, archivedAt: null }).session(session)))
-      return failure(403, 'Workspace access denied.')
-    const identity = { ...scope, clientId: state.clientId, fbUserId }
-    const previous = await MetaConnection.findOne(identity).session(session)
-    if (previous?.leaseUntil && previous.leaseUntil > new Date())
-      return failure(409, 'Connection is busy. Try again.')
-    const connection = await MetaConnection.findOneAndUpdate(
-      identity,
-      {
-        $set: {
-          encryptedUserToken: tokenCipher.encrypt(userToken),
-          authorizedAt: new Date(),
-          tokenExpiresAt,
-          scopes,
-          status: 'active',
-          health: 'valid',
-          nextHealthCheckAt: new Date(),
-        },
-        $unset: { pageTokenInvalidAt: 1 },
-        $setOnInsert: { createdBy: state.userId },
-      },
-      { new: true, upsert: true, session },
-    )
-    const connectionId = String(connection!._id)
-    await MetaAudit.create(
-      [
-        {
-          ...scope,
-          connectionId,
-          actorId: state.userId,
-          action: previous ? 'connection.reconnect' : 'connection.connect',
-          target: page.id,
-        },
-      ],
-      { session },
-    )
-    const pageScope = { ...scope, connectionId }
-    const other = await MetaPage.findOne({
-      pageId: page.id,
-      connectionId: { $ne: connectionId },
-    })
-      .select('+encryptedPageToken')
-      .session(session)
-    if (other && (!moveFrom || moveFrom !== other.workspaceId || moveFrom === scope.workspaceId))
-      throw new MetaPageInUse()
-    if (moveFrom && !other) throw new MetaPageInUse()
-    if (other) {
-      if (
-        await MetaConnection.exists({
-          _id: other.connectionId,
-          leaseUntil: { $gt: new Date() },
-        }).session(session)
-      )
+  let previousToken: string | undefined
+  let removedPrevious = false
+  let subscribed = false
+  try {
+    await transaction(async (session) => {
+      if (!(await Workspace.exists({ _id: state.workspaceId, archivedAt: null }).session(session)))
+        return failure(403, 'Workspace access denied.')
+      const identity = { ...scope, clientId: state.clientId, fbUserId }
+      const previous = await MetaConnection.findOne(identity).session(session)
+      if (previous?.leaseUntil && previous.leaseUntil > new Date())
         return failure(409, 'Connection is busy. Try again.')
-      await MetaLeadForm.updateMany(
-        { workspaceId: other.workspaceId, pageId: String(other._id) },
-        { $set: { enabled: false }, $unset: { campaignConnectionId: 1 } },
-        { session },
-      )
-      await MetaPage.deleteOne({ _id: other._id }, { session })
-      await MetaAudit.create(
-        [
-          {
-            workspaceId: other.workspaceId,
-            connectionId: other.connectionId,
-            actorId: state.userId,
-            action: 'page.move_out',
-            target: page.id,
+      const connection = await MetaConnection.findOneAndUpdate(
+        identity,
+        {
+          $set: {
+            encryptedUserToken: tokenCipher.encrypt(userToken),
+            authorizedAt: new Date(),
+            tokenExpiresAt,
+            scopes,
+            status: 'active',
+            health: 'valid',
+            nextHealthCheckAt: new Date(),
           },
-        ],
-        { session },
+          $unset: { pageTokenInvalidAt: 1 },
+          $setOnInsert: { createdBy: state.userId },
+        },
+        { new: true, upsert: true, session },
       )
+      const connectionId = String(connection!._id)
       await MetaAudit.create(
         [
           {
             ...scope,
             connectionId,
             actorId: state.userId,
-            action: 'page.move_in',
+            action: previous ? 'connection.reconnect' : 'connection.connect',
             target: page.id,
           },
         ],
         { session },
       )
-    }
-    if (
-      await FacebookForm.exists({
-        workspaceId: { $ne: scope.workspaceId },
+      const pageScope = { ...scope, connectionId }
+      const other = await MetaPage.findOne({
         pageId: page.id,
-        selected: true,
-      }).session(session)
-    )
-      throw new MetaPageInUse()
-    const legacySelected = state.clientId
-      ? []
-      : await FacebookForm.distinct('externalId', {
-          ...scope,
+        connectionId: { $ne: connectionId },
+      })
+        .select('+encryptedPageToken')
+        .session(session)
+      if (other && (!moveFrom || moveFrom !== other.workspaceId || moveFrom === scope.workspaceId))
+        throw new MetaPageInUse()
+      if (moveFrom && !other) throw new MetaPageInUse()
+      if (other) {
+        if (
+          await MetaConnection.exists({
+            _id: other.connectionId,
+            leaseUntil: { $gt: new Date() },
+          }).session(session)
+        )
+          return failure(409, 'Connection is busy. Try again.')
+        await MetaLeadForm.updateMany(
+          { workspaceId: other.workspaceId, pageId: String(other._id) },
+          { $set: { enabled: false }, $unset: { campaignConnectionId: 1 } },
+          { session },
+        )
+        await MetaPage.deleteOne({ _id: other._id }, { session })
+        await MetaAudit.create(
+          [
+            {
+              workspaceId: other.workspaceId,
+              connectionId: other.connectionId,
+              actorId: state.userId,
+              action: 'page.move_out',
+              target: page.id,
+            },
+          ],
+          { session },
+        )
+        await MetaAudit.create(
+          [
+            {
+              ...scope,
+              connectionId,
+              actorId: state.userId,
+              action: 'page.move_in',
+              target: page.id,
+            },
+          ],
+          { session },
+        )
+      }
+      if (
+        await FacebookForm.exists({
+          workspaceId: { $ne: scope.workspaceId },
           pageId: page.id,
           selected: true,
         }).session(session)
-    if (
-      state.clientId &&
-      (await FacebookForm.exists({ ...scope, pageId: page.id, selected: true }).session(session))
-    )
-      throw new MetaPageInUse()
-    const stored = await MetaPage.findOneAndUpdate(
-      { ...pageScope, pageId: page.id },
-      {
-        name: page.name,
-        encryptedPageToken: tokenCipher.encrypt(page.access_token),
-        ...(legacySelected.length && { webhookSubscribed: true }),
-        ...(other && { acceptLeadsFrom: new Date() }),
-      },
-      { new: true, upsert: true, session },
-    )
-    const formScope = { ...scope, pageId: String(stored!._id) }
-    for (const form of page.forms)
-      await MetaLeadForm.updateOne(
-        { ...formScope, formId: form.id },
-        {
-          name: form.name,
-          ...(legacySelected.includes(form.id) && { enabled: true }),
-        },
-        { upsert: true, session },
       )
-    await MetaLeadForm.deleteMany(
-      { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } },
-      { session },
-    )
-    if (!state.clientId) {
-      await FacebookForm.updateMany({ ...scope, pageId: page.id }, { selected: false }, { session })
-      await FacebookPage.deleteMany({ ...scope, externalId: page.id }, { session })
-    }
-    await MetaAudit.create(
-      [{ ...scope, connectionId, actorId: state.userId, action: 'page.select', target: page.id }],
-      { session },
-    )
-    await MetaAdAccount.deleteMany(
-      { ...pageScope, adAccountId: { $nin: accounts.map((account) => account.id) } },
-      { session },
-    )
-    for (const account of accounts) {
-      await MetaAdAccount.updateOne(
-        { ...pageScope, adAccountId: account.id },
-        {
-          name: account.name,
-        },
-        { upsert: true, session },
+        throw new MetaPageInUse()
+      const legacySelected = state.clientId
+        ? []
+        : await FacebookForm.distinct('externalId', {
+            ...scope,
+            pageId: page.id,
+            selected: true,
+          }).session(session)
+      if (
+        state.clientId &&
+        (await FacebookForm.exists({ ...scope, pageId: page.id, selected: true }).session(session))
       )
-    }
-    if (!state.clientId)
-      await Integration.updateOne(
-        { ...scope, provider: 'facebook' },
+        throw new MetaPageInUse()
+      const stored = await MetaPage.findOneAndUpdate(
+        { ...pageScope, pageId: page.id },
         {
-          label: 'Facebook Lead Ads',
-          expiresAt: tokenExpiresAt,
+          name: page.name,
+          encryptedPageToken: tokenCipher.encrypt(page.access_token),
+          ...(legacySelected.length && { webhookSubscribed: true }),
+          ...(other && { acceptLeadsFrom: new Date() }),
         },
-        { upsert: true, session },
+        { new: true, upsert: true, session },
       )
-    if (!stored?.webhookSubscribed) {
-      const previousToken = other?.webhookSubscribed
-        ? tokenCipher.decrypt(other.encryptedPageToken!)
-        : undefined
-      if (previousToken) await setLeadgenSubscription(page.id, previousToken, false)
-      try {
-        await setLeadgenSubscription(page.id, page.access_token, true)
-        await MetaPage.updateOne({ _id: stored!._id }, { webhookSubscribed: true }, { session })
-      } catch (error) {
-        if (previousToken) await setLeadgenSubscription(page.id, previousToken, true)
-        throw error
+      const formScope = { ...scope, pageId: String(stored!._id) }
+      for (const form of page.forms)
+        await MetaLeadForm.updateOne(
+          { ...formScope, formId: form.id },
+          {
+            name: form.name,
+            ...(legacySelected.includes(form.id) && { enabled: true }),
+          },
+          { upsert: true, session },
+        )
+      await MetaLeadForm.deleteMany(
+        { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } },
+        { session },
+      )
+      if (!state.clientId) {
+        await FacebookForm.updateMany(
+          { ...scope, pageId: page.id },
+          { selected: false },
+          { session },
+        )
+        await FacebookPage.deleteMany({ ...scope, externalId: page.id }, { session })
       }
+      await MetaAudit.create(
+        [{ ...scope, connectionId, actorId: state.userId, action: 'page.select', target: page.id }],
+        { session },
+      )
+      await MetaAdAccount.deleteMany(
+        { ...pageScope, adAccountId: { $nin: accounts.map((account) => account.id) } },
+        { session },
+      )
+      for (const account of accounts) {
+        await MetaAdAccount.updateOne(
+          { ...pageScope, adAccountId: account.id },
+          {
+            name: account.name,
+          },
+          { upsert: true, session },
+        )
+      }
+      if (!state.clientId)
+        await Integration.updateOne(
+          { ...scope, provider: 'facebook' },
+          {
+            label: 'Facebook Lead Ads',
+            expiresAt: tokenExpiresAt,
+          },
+          { upsert: true, session },
+        )
+      if (!stored?.webhookSubscribed) {
+        previousToken = other?.webhookSubscribed
+          ? tokenCipher.decrypt(other.encryptedPageToken!)
+          : undefined
+        if (previousToken) {
+          await setLeadgenSubscription(page.id, previousToken, false)
+          removedPrevious = true
+        }
+        await setLeadgenSubscription(page.id, page.access_token, true)
+        subscribed = true
+        await MetaPage.updateOne({ _id: stored!._id }, { webhookSubscribed: true }, { session })
+      }
+    })
+  } catch (error) {
+    // A transport failure during COMMIT may occur after the database accepted it.
+    const committed =
+      subscribed &&
+      (await MetaPage.exists({
+        ...scope,
+        pageId: page.id,
+        webhookSubscribed: true,
+      }).catch(() => null))
+    if (!committed) {
+      if (subscribed)
+        await setLeadgenSubscription(page.id, page.access_token, false).catch(() =>
+          log.error({ ...scope, pageId: page.id }, 'Meta subscription compensation failed'),
+        )
+      if (removedPrevious && previousToken)
+        await setLeadgenSubscription(page.id, previousToken, true).catch(() =>
+          log.error({ ...scope, pageId: page.id }, 'Meta previous subscription restore failed'),
+        )
+      throw error
     }
-  })
+  }
   publish(state.workspaceId)
 }
 
