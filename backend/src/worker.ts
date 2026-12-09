@@ -1,4 +1,6 @@
 import { Queue, Worker } from 'bullmq'
+import { registerMetaDispatch, setMetaWorkerConnected } from './meta-dispatch.js'
+import { processMetaDelivery } from './meta-intake.js'
 import {
   Activity,
   Automation,
@@ -238,7 +240,9 @@ export async function startWorker() {
     ...(redis.protocol === 'rediss:' && { tls: {} }),
     maxRetriesPerRequest: null,
   }
-  const queue = new Queue('relay-jobs', { connection })
+  const queue = new Queue('relay-jobs', {
+    connection: { ...connection, enableOfflineQueue: false, maxRetriesPerRequest: 1 },
+  })
   const worker = new Worker(
     'relay-jobs',
     async (job) => {
@@ -249,7 +253,11 @@ export async function startWorker() {
     },
     { connection, concurrency: 5, limiter: { max: 10, duration: 1000 } },
   )
-  worker.on('error', () => console.error('Relay worker connection error.'))
+  worker.on('error', () => {
+    setMetaWorkerConnected(false)
+    console.error('Relay worker connection error.')
+  })
+  worker.on('ready', () => setMetaWorkerConnected(true))
   worker.on('failed', (job) => {
     if (!job || job.attemptsMade < (job.opts.attempts || 1)) return
     if (job.name === 'conversion') return
@@ -262,13 +270,36 @@ export async function startWorker() {
           : Message.updateOne(filter, { status: 'unknown' })
     void update.catch(() => console.error('Could not record failed job.'))
   })
-  await Promise.race([
-    worker.waitUntilReady(),
-    new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => reject(new Error('Redis startup timed out.')), 15000)
-      timer.unref()
-    }),
-  ])
+  try {
+    await Promise.race([
+      worker.waitUntilReady(),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Redis startup timed out.')), 15000)
+        timer.unref()
+      }),
+    ])
+  } catch (error) {
+    await Promise.allSettled([worker.close(true), queue.close()])
+    throw error
+  }
+  setMetaWorkerConnected(true)
+  registerMetaDispatch(async (id) => {
+    try {
+      await queue.add(
+        'event',
+        { id },
+        {
+          jobId: 'event-' + id + '-0-0',
+          priority: 1,
+          delay: 0,
+          removeOnComplete: { age: 86400, count: 10000 },
+          removeOnFail: { age: 86400, count: 10000 },
+        },
+      )
+    } catch {
+      await processMetaDelivery(id)
+    }
+  })
   let scanning: Promise<void> | undefined
   async function scan() {
     const time = new Date()
@@ -279,7 +310,7 @@ export async function startWorker() {
     const [events, messages, executions, conversions, tasks] = await Promise.all([
       WebhookEvent.find(pendingEventFilter())
         .sort('createdAt')
-        .select('_id attempts retryGeneration')
+        .select('_id attempts retryGeneration payload.metaPageId')
         .limit(100),
       production
         ? []
@@ -320,6 +351,9 @@ export async function startWorker() {
                   '-' +
                   ('retryGeneration' in row ? (row.retryGeneration ?? 0) : 0)
                 : ''),
+            ...(name === 'event' &&
+              'payload' in row &&
+              (row.payload as { metaPageId?: string } | undefined)?.metaPageId && { priority: 1 }),
             attempts: name === 'send' ? 1 : 5,
             backoff: { type: 'exponential', delay: 5000 },
             removeOnComplete: { age: 86400, count: 10000 },
@@ -392,6 +426,8 @@ export async function startWorker() {
   const timer = setInterval(poll, 2500)
   return async () => {
     clearInterval(timer)
+    registerMetaDispatch()
+    setMetaWorkerConnected(false)
     await scanning
     await worker.close()
     await queue.close()

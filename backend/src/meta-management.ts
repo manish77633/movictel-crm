@@ -1,3 +1,4 @@
+import { metaDeliveryRuntime } from './meta-dispatch.js'
 import { randomUUID } from 'node:crypto'
 import { rateLimit } from 'express-rate-limit'
 import { Router, type Request } from 'express'
@@ -19,6 +20,7 @@ import {
   Integration,
   MetaAdAccount,
   MetaAudit,
+  Lead,
   MetaConnection,
   MetaDataset,
   MetaLeadForm,
@@ -95,13 +97,15 @@ metaManagement.get('/overview', async (req, res) => {
   const more = workspaces.length > limit
   if (more) workspaces.pop()
   const scope = { workspaceId: { $in: workspaces.map((row) => String(row._id)) } }
-  const [connections, pages, forms, mappings, events, audit] = await Promise.all([
+  const [connections, pages, forms, mappings, events, audit, delivery] = await Promise.all([
     MetaConnection.find(scope)
       .select('workspaceId clientId fbUserId status health')
       .limit(100)
       .lean(),
     MetaPage.find(scope)
-      .select('workspaceId connectionId pageId name webhookSubscribed lastWebhookAt lastLeadAt')
+      .select(
+        'workspaceId connectionId pageId name webhookSubscribed lastWebhookAt lastLeadAt lastPollRecoveryAt',
+      )
       .limit(100)
       .lean(),
     MetaLeadForm.find(scope)
@@ -122,8 +126,10 @@ metaManagement.get('/overview', async (req, res) => {
       .sort('-createdAt')
       .limit(100)
       .lean(),
+    recentDeliveryLatency({ workspaceId }),
   ])
   res.json({
+    delivery,
     workspaces,
     pages,
     forms,
@@ -229,11 +235,42 @@ export async function withMetaLease<T>(
 }
 
 const root = '/connections/:connectionId'
+async function recentDeliveryLatency(scope: { workspaceId?: string; metaConnectionId?: string }) {
+  const rows = await Lead.find({
+    ...scope,
+    metaIntakeSource: 'webhook',
+    metaSavedAt: { $type: 'date' },
+    metaCreatedAt: { $type: 'date' },
+  })
+    .select('metaCreatedAt metaSavedAt')
+    .sort('-metaSavedAt')
+    .limit(500)
+    .lean()
+  const durations = rows
+    .flatMap((row) => {
+      const elapsed = row.metaSavedAt!.getTime() - row.metaCreatedAt!.getTime()
+      return elapsed >= 0 ? [elapsed] : []
+    })
+    .sort((a, b) => a - b)
+  const percentile = (fraction: number) =>
+    durations[Math.ceil(durations.length * fraction) - 1] ?? null
+  return { count: durations.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95) }
+}
+
+metaManagement.get(root + '/delivery-health', async (req, res) => {
+  const connection = await visibleMetaConnection(req)
+  const metrics = await recentDeliveryLatency({
+    workspaceId: connection.workspaceId,
+    metaConnectionId: String(connection._id),
+  })
+  res.json({ ...metaDeliveryRuntime(), ...metrics })
+})
+
 metaManagement.get(root + '/pages', async (req, res) => {
   const row = await visibleMetaConnection(req)
   res.json(
     await MetaPage.find({ workspaceId: row.workspaceId, connectionId: String(row._id) })
-      .select('pageId name webhookSubscribed lastWebhookAt lastLeadAt')
+      .select('pageId name webhookSubscribed lastWebhookAt lastLeadAt lastPollRecoveryAt')
       .sort('name')
       .lean(),
   )

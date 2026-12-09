@@ -338,6 +338,7 @@ export async function confirmMetaSelection(req: Request, res: Response) {
         if (!(error instanceof GraphError || error instanceof z.ZodError)) throw error
         const kind = error instanceof GraphError ? error.kind : 'provider_error'
         const messages = {
+          not_found: 'Meta could not find this Page. Reconnect and try again.',
           permission_missing: 'Check Leads Access in Meta and reconnect.',
           token_expired: 'Facebook access expired. Reconnect your Facebook account.',
           rate_limited: 'Meta is limiting requests. Wait a moment, then reconnect and try again.',

@@ -58,10 +58,11 @@ test(
       FacebookPage,
       FacebookForm,
     } = await import('./models.js')
-    const { accessToken } = await import('./runtime.js')
+    const { accessToken, registerSockets } = await import('./runtime.js')
     const { encodeMetaState, decodeMetaState, requiredScopes } = await import('./facebook-oauth.js')
-    const { syncDueMetaForms } = await import('./meta-poll.js')
+    const { metaPollInterval, syncDueMetaForms } = await import('./meta-poll.js')
     const { processMetaDelivery, importMetaLead } = await import('./meta-intake.js')
+    const { registerMetaDispatch, setMetaWorkerConnected } = await import('./meta-dispatch.js')
     const { checkDueMetaTokens } = await import('./meta-health.js')
     const { migrateMetaCredentials, readFacebookCredential } = await import('./meta-credentials.js')
     const { seal } = await import('./security.js')
@@ -148,8 +149,9 @@ test(
       let failSubscribe = false
       let otherPageFailure: 'transient' | 'invalid' | 'subscription' | 'database' = 'transient'
       let adAccountAttempts = 0
-      let pollMode: 'off' | 'overlap' | 'failed' = 'off'
+      let pollMode: 'off' | 'overlap' | 'failed' | 'recovery' = 'off'
       let refreshed = false
+      let unavailableLeadFetches = 0
       const pollQueries: URLSearchParams[] = []
       const short = 'synthetic-short-token'
       const long = 'synthetic-long-token'
@@ -270,6 +272,7 @@ test(
         if (path === '20/leads') {
           if (pollMode === 'off') return json({ data: [{ id: '101' }] })
           pollQueries.push(url.searchParams)
+          if (pollMode === 'recovery') return json({ data: [{ id: '908' }] })
           if (pollMode === 'failed') return json({ data: [{ id: '105' }] })
           return url.searchParams.has('after')
             ? json({ data: [{ id: '101' }] })
@@ -278,6 +281,15 @@ test(
                 paging: { next: 'https://example.invalid', cursors: { after: 'next' } },
               })
         }
+        if (path === '907' && unavailableLeadFetches++ < 4)
+          return Response.json({ error: { code: 100, error_subcode: 33 } }, { status: 404 })
+        if (['905', '906', '907', '908'].includes(path))
+          return json({
+            id: path,
+            form_id: '20',
+            created_time: new Date(Date.now() - 1000).toISOString(),
+            field_data: [{ name: 'full_name', values: ['Latency test lead'] }],
+          })
         if (path === '104')
           return Response.json({ error: { code: 190, message: pageToken } }, { status: 400 })
         if (path === '105') return json({ field_data: [{ name: 'invalid response' }] })
@@ -1065,7 +1077,7 @@ test(
         )
       }
       await t.test(
-        'Unknown, disabled and unmapped Meta forms acknowledge delivery without intake',
+        'Blocked deliveries for known Pages retain retryable failure receipts without importing',
         async () => {
           for (const [leadId, formId] of [
             ['106', '999'],
@@ -1076,14 +1088,20 @@ test(
           await MetaLeadForm.updateOne({ _id: second._id }, { enabled: true })
           assert.equal((await deliver('108', '21')).status, 200)
           await MetaLeadForm.updateOne({ _id: second._id }, { enabled: false })
-          for (const leadId of ['106', '107', '108', '109'])
-            assert.equal(
-              await WebhookEvent.exists({
-                workspaceId: workspace,
-                eventKey: workspace + ':' + leadId,
-              }),
-              null,
-            )
+          for (const [leadId, reason] of [
+            ['106', 'unknown_form'],
+            ['107', 'disabled_form'],
+            ['108', 'unmapped_form'],
+          ]) {
+            const blocked = await WebhookEvent.findOne({
+              workspaceId: workspace,
+              eventKey: workspace + ':' + leadId,
+            })
+            assert.equal(blocked?.status, 'failed')
+            assert.equal(blocked?.errorClass, reason)
+            assert.equal(await Lead.exists({ workspaceId: workspace, metaLeadId: leadId }), null)
+          }
+          assert.equal(await WebhookEvent.exists({ eventKey: workspace + ':109' }), null)
           for (const reason of ['unknown_page', 'unknown_form', 'disabled_form', 'unmapped_form'])
             assert.ok(logs.some((line) => line.includes(reason)))
         },
@@ -1153,6 +1171,115 @@ test(
         },
       )
 
+      await t.test(
+        'Durable webhook dispatch meets the mocked latency budget and sends only scoped badges',
+        async (t) => {
+          const rooms: string[] = []
+          registerSockets({
+            to: (room: string) => ({
+              emit: (event: string) => {
+                if (event === 'meta.lead.new') rooms.push(room)
+              },
+            }),
+          } as unknown as Parameters<typeof registerSockets>[0])
+          try {
+            for (const [leadId, queued] of [
+              ['905', false],
+              ['906', true],
+            ] as const) {
+              setMetaWorkerConnected(queued)
+              registerMetaDispatch(queued ? (id) => processEvent(id) : processMetaDelivery)
+              const start = Date.now()
+              assert.equal((await deliver(leadId)).status, 200)
+              let saved = await Lead.findOne({ workspaceId: workspace, metaLeadId: leadId })
+              while (!saved && Date.now() - start < 3000) {
+                await new Promise((resolve) => setTimeout(resolve, 25))
+                saved = await Lead.findOne({ workspaceId: workspace, metaLeadId: leadId })
+              }
+              assert.ok(saved, 'Lead missed its 3 second mocked delivery budget')
+              t.diagnostic(
+                (queued ? 'queue adapter' : 'in-process') +
+                  ' webhook-to-visible: ' +
+                  (Date.now() - start) +
+                  ' ms',
+              )
+              const scopedHealth = await request(root + '/delivery-health', clientA)
+              assert.equal(scopedHealth.status, 200)
+              const metrics = await scopedHealth.json()
+              assert.ok(metrics.count > 0 && metrics.p50Ms >= 0 && metrics.p95Ms >= metrics.p50Ms)
+              assert.equal((await request(root + '/delivery-health', clientB)).status, 404)
+              assert.equal((await request('/health/meta', clientA)).status, 403)
+              const runtime = await request('/health/meta', owner)
+              assert.equal(runtime.status, 200)
+              assert.equal((await runtime.json()).workerEnabled, queued)
+              assert.ok(saved.metaCreatedAt && saved.metaSavedAt && saved.metaWebhookReceivedAt)
+              assert.equal(saved.metaIntakeSource, 'webhook')
+              const until = Date.now() + 1000
+              while (!rooms.includes(workspace + ':user:' + clientA.userId) && Date.now() < until)
+                await new Promise((resolve) => setTimeout(resolve, 25))
+              const count = rooms.length
+              assert.ok(rooms.includes(workspace + ':user:' + clientA.userId))
+              assert.ok(
+                !rooms.some(
+                  (room) => room.endsWith(clientB.userId) || room.startsWith(foreignWorkspace),
+                ),
+              )
+              await deliver(leadId)
+              await drainMetaEvents()
+              assert.equal(
+                await Lead.countDocuments({ workspaceId: workspace, metaLeadId: leadId }),
+                1,
+              )
+              assert.equal(rooms.length, count)
+              await Lead.deleteOne({ _id: saved._id })
+              rooms.length = 0
+            }
+          } finally {
+            registerMetaDispatch()
+            setMetaWorkerConnected(false)
+            registerSockets(undefined as unknown as Parameters<typeof registerSockets>[0])
+          }
+        },
+      )
+      await t.test(
+        'Lead not yet visible in Graph retries at 2, 5, 15 and 60 seconds and then imports',
+        async () => {
+          assert.equal((await deliver('907')).status, 200)
+          const event = await WebhookEvent.findOne({ eventKey: workspace + ':907' })
+          const eventId = String(event!._id)
+          let now = new Date()
+          for (const interval of [2000, 5000, 15000, 60000]) {
+            await processMetaDelivery(eventId, now)
+            const row = await WebhookEvent.findById(eventId)
+            assert.equal(row?.errorClass, 'not_found')
+            assert.equal(row?.nextAttemptAt?.getTime(), now.getTime() + interval)
+            now = row!.nextAttemptAt!
+          }
+          await processMetaDelivery(eventId, now)
+          assert.equal((await WebhookEvent.findById(eventId))?.status, 'processed')
+          await Lead.deleteOne({ workspaceId: workspace, metaLeadId: '907' })
+        },
+      )
+      await t.test(
+        'Poller recovers a missed webhook, records source and switches intervals by health',
+        async () => {
+          const now = new Date()
+          assert.equal(metaPollInterval(now, true, now), 600000)
+          assert.equal(metaPollInterval(null, true, now), 120000)
+          await MetaLeadForm.updateOne({ _id: form._id }, { nextPollAt: new Date(0) })
+          pollMode = 'recovery'
+          await syncDueMetaForms(() => assert.fail('Unexpected poll failure'), now)
+          const saved = await Lead.findOne({ workspaceId: workspace, metaLeadId: '908' })
+          assert.equal(saved?.metaIntakeSource, 'poller')
+          assert.ok((await MetaPage.findById(page._id))?.lastPollRecoveryAt)
+          assert.equal(
+            (await MetaLeadForm.findById(form._id))?.nextPollAt?.getTime(),
+            now.getTime() + 600000,
+          )
+          await Lead.deleteOne({ _id: saved?._id })
+          await Notification.deleteMany({ text: { $regex: '^Meta polling recovered' } })
+        },
+      )
       await t.test(
         'Poll failures preserve the watermark and retry malformed lead fetches with backoff',
         async () => {

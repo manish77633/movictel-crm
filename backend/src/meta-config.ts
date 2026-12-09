@@ -40,6 +40,7 @@ const schema = z.object({
   TOKEN_ENCRYPTION_KEY: key,
   TOKEN_ENCRYPTION_KEY_VERSION: version.default('1'),
   TOKEN_ENCRYPTION_PREVIOUS_KEYS: previousKeys.optional(),
+  META_POLL_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3600).optional(),
   META_AUTO_SYNC: z
     .enum(['true', 'false'])
     .default('false')

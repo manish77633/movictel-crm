@@ -242,13 +242,17 @@ export async function drainMetaEvents() {
     .sort('createdAt')
     .limit(100)
     .select('_id')
-  for (const event of events) {
-    const eventId = String(event._id)
-    try {
-      await processEvent(eventId)
-    } catch {
-      log.warn({ eventId }, 'Could not process queued Meta job')
-    }
+  for (let start = 0; start < events.length; start += 5) {
+    await Promise.all(
+      events.slice(start, start + 5).map(async (event) => {
+        const eventId = String(event._id)
+        try {
+          await processEvent(eventId)
+        } catch {
+          log.warn({ eventId }, 'Could not process queued Meta job')
+        }
+      }),
+    )
   }
 }
 

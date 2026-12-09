@@ -288,6 +288,16 @@ function WorkspaceContent() {
   const [taskTab, setTaskTab] = useState('Upcoming')
   const [rescheduling, setRescheduling] = useState<Task>()
   const state = useWorkspace(demo, params.get('workspace') ?? '', previewEdit)
+  const [latestMetaLeadBadge, setLatestMetaLeadBadge] = useState(0)
+  useEffect(() => {
+    if (!state.newMetaLead) return
+    const show = window.setTimeout(() => setLatestMetaLeadBadge(state.newMetaLead), 0)
+    const hide = window.setTimeout(() => setLatestMetaLeadBadge(0), 4500)
+    return () => {
+      window.clearTimeout(show)
+      window.clearTimeout(hide)
+    }
+  }, [state.newMetaLead])
   const { data, scope, workspace, account, mutate } = state
   const canManage = demo || workspace?.role === 'owner' || workspace?.role === 'admin'
   const crmAdmin = !!account.data?.canAdministerSheets
@@ -1482,7 +1492,13 @@ function WorkspaceContent() {
                   </div>
                 )}
                 {leadSourceTab === 'Meta Lead Ads' && !demo && !preview ? (
-                  <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager crmAdmin={crmAdmin} />
+                  <MetaLeadAds
+                    key={scope}
+                    scope={scope}
+                    campaigns={campaignSheets}
+                    manager
+                    crmAdmin={crmAdmin}
+                  />
                 ) : (
                   <GoogleSheets key={scope} scope={scope} refresh={state.refreshWorkspace} />
                 )}
@@ -2367,7 +2383,12 @@ function WorkspaceContent() {
               )}
             </fieldset>
             {scope && editingClient && dialog === 'edit-client-access' && (
-              <a className="button" target="_blank" rel="noreferrer" href={clientPreviewLink(scope, editingClient._id)}>
+              <a
+                className="button"
+                target="_blank"
+                rel="noreferrer"
+                href={clientPreviewLink(scope, editingClient._id)}
+              >
                 Preview as client
               </a>
             )}
@@ -2457,6 +2478,11 @@ function WorkspaceContent() {
             </button>
           )}
         </Dialog>
+      )}
+      {latestMetaLeadBadge > 0 && !toast && (
+        <div className="toast" role="status">
+          New Meta lead received
+        </div>
       )}
       {toast && !success && (
         <div className="toast" role="status">

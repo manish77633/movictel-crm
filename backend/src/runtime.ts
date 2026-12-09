@@ -5,6 +5,7 @@ import {
   User,
   Member,
   Lead,
+  Notification,
   Activity,
   Automation,
   Execution,
@@ -38,6 +39,26 @@ export const registerSockets = (server: Server) => {
 }
 export function publish(workspaceId: string) {
   sockets?.to(workspaceId).emit('workspace.changed')
+}
+export async function publishNewMetaLead(workspaceId: string, leadId: string, batchId: string) {
+  if (!sockets) return
+  const [lead, notifications, staff] = await Promise.all([
+    Lead.findOne({ workspaceId, _id: leadId }).select('assignedTo').lean(),
+    Notification.find({ workspaceId, leadId, batchId }).select('userId').lean(),
+    Member.find({ workspaceId, role: { $in: ['owner', 'admin', 'agent'] } })
+      .select('userId role')
+      .lean(),
+  ])
+  if (!lead) return
+  const users = new Set([
+    ...notifications.map((row) => row.userId),
+    ...staff
+      .filter((member) => member.role !== 'agent' || member.userId === lead.assignedTo)
+      .map((member) => member.userId),
+  ])
+  for (const userId of users) {
+    if (userId) sockets?.to(workspaceId + ':user:' + userId).emit('meta.lead.new')
+  }
 }
 export function accessToken(userId: string, sessionId: string) {
   const payload = [userId, sessionId, Date.now() + 900_000].join('.')

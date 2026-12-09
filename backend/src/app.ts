@@ -1,3 +1,4 @@
+import { metaDeliveryRuntime } from './meta-dispatch.js'
 import { GraphError } from './graph.js'
 import express from 'express'
 import cookieParser from 'cookie-parser'
@@ -19,7 +20,7 @@ import { allowsFrontendOrigin, env, production } from './config.js'
 import { support } from './support.js'
 import { metaConfig } from './meta-config.js'
 import { metaCompliance } from './meta-compliance.js'
-import { legacyFacebookCallback, metaCallback, requireMeta } from './facebook-oauth.js'
+import { legacyFacebookCallback, metaAccess, metaCallback, requireMeta } from './facebook-oauth.js'
 import { conversionManagement } from './meta-conversion-routes.js'
 import { metaManagement } from './meta-management.js'
 
@@ -77,6 +78,20 @@ app.use((req, res, next) => {
   }
   if (req.path.startsWith('/api/v1')) res.set('Cache-Control', 'no-store')
   next()
+})
+app.get('/api/v1/health/meta', authenticate, workspaced, async (req, res) => {
+  if (!(await metaAccess(req.workspaceId, req.userId)).admin)
+    return failure(403, 'CRM admin access required.')
+  const ready = await databaseHealthy()
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'unavailable',
+    ...metaDeliveryRuntime(),
+    autoSync: metaConfig.configured && metaConfig.settings.META_AUTO_SYNC,
+    pollIntervalSeconds: metaConfig.configured
+      ? (metaConfig.settings.META_POLL_INTERVAL_SECONDS ?? null)
+      : null,
+    defaultPollSeconds: { unhealthy: 120, healthy: 600 },
+  })
 })
 app.use('/api/v1/auth', auth)
 app.use('/api/v1/workspaces', workspaces)
@@ -168,6 +183,7 @@ const handle: express.ErrorRequestHandler = (error, req, res, _next) => {
   if (res.headersSent) return _next(error)
   if (error instanceof GraphError) {
     const messages = {
+      not_found: 'Meta has not made this lead available yet.',
       token_expired: 'Meta access expired. Reconnect and try again.',
       permission_missing: 'Meta permission is missing. Review access and reconnect.',
       rate_limited: 'Meta is limiting requests. Try again shortly.',

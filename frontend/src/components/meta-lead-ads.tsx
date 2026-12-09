@@ -19,6 +19,7 @@ type Page = {
   webhookSubscribed: boolean
   lastWebhookAt?: string
   lastLeadAt?: string
+  lastPollRecoveryAt?: string
 }
 type LeadForm = {
   _id: string
@@ -141,11 +142,18 @@ export function MetaLeadAds({
     pages: (Page & { connectionId: string })[]
     audit: MetaAuditEntry[]
     nextCursor: string | null
+    delivery: { count: number; p50Ms: number | null; p95Ms: number | null }
   }>(
     scope,
     '/meta/overview' + (overviewCursor.length ? '?cursor=' + overviewCursor.at(-1) : ''),
     crmAdmin,
   )
+  const deliveryHealth = useApi<{
+    count: number
+    p50Ms: number | null
+    p95Ms: number | null
+    redis: string
+  }>(scope, root + '/delivery-health', enabled)
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
   const forms = useApi<LeadForm[]>(scope, root + '/forms', enabled)
   const datasets = useApi<Dataset[]>(scope, root + '/datasets', enabled && manager)
@@ -209,6 +217,13 @@ export function MetaLeadAds({
       {overview.data && (
         <details>
           <summary>Meta connections across workspaces</summary>
+          {overview.data.delivery.count > 0 && (
+            <p>
+              Recent delivery across workspaces · p50{' '}
+              {((overview.data.delivery.p50Ms ?? 0) / 1000).toFixed(1)}s · p95{' '}
+              {((overview.data.delivery.p95Ms ?? 0) / 1000).toFixed(1)}s
+            </p>
+          )}
           <div className="toolbar">
             <button
               className="button"
@@ -461,6 +476,26 @@ export function MetaLeadAds({
       )}
       {connection && (
         <>
+          <p>Real-user webhooks require a Live Meta app. Email digests remain batched.</p>
+          <p>
+            <a
+              href="https://developers.facebook.com/tools/lead-ads-testing/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Meta Lead Ads Testing Tool
+            </a>
+          </p>
+          {deliveryHealth.data && (
+            <p>
+              Delivery {deliveryHealth.data.redis} · {deliveryHealth.data.count} recent webhook
+              leads
+              {deliveryHealth.data.p50Ms !== null &&
+                ' · p50 ' + (deliveryHealth.data.p50Ms / 1000).toFixed(1) + 's'}
+              {deliveryHealth.data.p95Ms !== null &&
+                ' · p95 ' + (deliveryHealth.data.p95Ms / 1000).toFixed(1) + 's'}
+            </p>
+          )}
           <h3>Pages and forms</h3>
           <p>The first automatic poll checks the last 15 minutes.</p>
           <button className="button" disabled={busy} onClick={() => connect(connection.clientId)}>
@@ -565,6 +600,12 @@ export function MetaLeadAds({
                     : 'not received yet'}
                 </small>
                 <small>
+                  {page.lastPollRecoveryAt && (
+                    <span>
+                      Polling recovered leads without webhooks. Check the Page subscription and app
+                      Live mode.{' '}
+                    </span>
+                  )}
                   Last webhook{' '}
                   {page.lastWebhookAt
                     ? new Date(page.lastWebhookAt).toLocaleString()
