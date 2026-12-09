@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { api, apiRequest } from '../lib/api'
 import { Dialog } from './crm-forms'
 import type { CampaignSheet } from './google-sheets'
@@ -13,9 +13,16 @@ type Connection = {
   health: string
   status: string
 }
-type Page = { _id: string; name: string; webhookSubscribed: boolean; lastWebhookAt?: string }
+type Page = {
+  _id: string
+  name: string
+  webhookSubscribed: boolean
+  lastWebhookAt?: string
+  lastLeadAt?: string
+}
 type LeadForm = {
   _id: string
+  pageId: string
   name: string
   enabled: boolean
   campaignConnectionId?: string
@@ -64,14 +71,32 @@ export function MetaLeadAds({
   scope,
   campaigns,
   manager,
+  crmAdmin = false,
 }: {
   scope: string
   campaigns: CampaignSheet[]
   manager: boolean
+  crmAdmin?: boolean
 }) {
   const cache = useQueryClient()
   const datasetOptions = useId()
-  const status = useSearchParams().get('status') ?? ''
+  const params = useSearchParams()
+  const status = params.get('status') ?? ''
+  const selectionId = status === 'select_pages' ? params.get('selectionId') : null
+  const router = useRouter()
+  const pathname = usePathname()
+  const [closedSelection, setClosedSelection] = useState<string | null>(null)
+  const [pageResults, setPageResults] = useState<
+    { id: string; name?: string; status: string; message?: string }[]
+  >([])
+  function finishSelection() {
+    setClosedSelection(selectionId)
+    const next = new URLSearchParams(params)
+    next.delete('selectionId')
+    next.delete('status')
+    next.set('workspace', scope)
+    router.replace(pathname + '?' + next, { scroll: false })
+  }
   const connections = useQuery({
     queryKey: ['workspace', scope, connectionsPath, ''],
     queryFn: () => loadConnections(scope),
@@ -85,12 +110,19 @@ export function MetaLeadAds({
   )
   const [selection, setSelection] = useState('')
   const [disconnect, setDisconnect] = useState(false)
+  const [removePage, setRemovePage] = useState<Page | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [syncMessage, setSyncMessage] = useState('')
   const connectionRows = connections.data?.configured ? connections.data.rows : undefined
   const connection = connectionRows?.find((row) => row._id === selection) ?? connectionRows?.[0]
   const root = connectionsPath + '/' + (connection?._id ?? '')
   const enabled = Boolean(connection)
+  const overview = useApi<{
+    workspaces: { _id: string; name: string }[]
+    connections: { _id: string; workspaceId: string; status: string; health: string }[]
+    pages: (Page & { connectionId: string })[]
+  }>(scope, '/meta/overview', crmAdmin)
   const pages = useApi<Page[]>(scope, root + '/pages', enabled)
   const forms = useApi<LeadForm[]>(scope, root + '/forms', enabled)
   const datasets = useApi<Dataset[]>(scope, root + '/datasets', enabled && manager)
@@ -151,11 +183,91 @@ export function MetaLeadAds({
       <header>
         <h2>Meta Lead Ads</h2>
       </header>
+      {overview.data && (
+        <details>
+          <summary>Meta connections across workspaces</summary>
+          <ul className="row-list">
+            {overview.data.connections.map((row) => (
+              <li key={row._id}>
+                <strong>
+                  {overview.data?.workspaces.find((workspace) => workspace._id === row.workspaceId)
+                    ?.name ?? row.workspaceId}
+                </strong>
+                <span>
+                  {row.status} - {row.health}
+                </span>
+                <ul>
+                  {overview.data?.pages
+                    .filter((page) => page.connectionId === row._id)
+                    .map((page) => (
+                      <li key={page._id}>
+                        {page.name} -{' '}
+                        {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
+                      </li>
+                    ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {selectionId && selectionId !== closedSelection && (
+        <MetaPagePicker
+          key={selectionId}
+          scope={scope}
+          selectionId={selectionId}
+          onFinish={(results) => {
+            setPageResults(results)
+            finishSelection()
+            void cache.invalidateQueries({ queryKey: ['workspace', scope] })
+          }}
+        />
+      )}
+      {pageResults.length > 0 && (
+        <ul aria-label="Page selection results" aria-live="polite">
+          {pageResults.map((page) => (
+            <li key={page.id}>
+              {page.name ?? page.id} - {page.message ?? pageLabels[page.status]}
+            </li>
+          ))}
+        </ul>
+      )}
+      {removePage && (
+        <Dialog title="Remove Facebook Page" onClose={() => setRemovePage(null)}>
+          <p>Remove {removePage.name}? Existing leads stay in the workspace.</p>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => setRemovePage(null)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await apiRequest(root + '/pages/' + removePage._id, scope, 'DELETE').then(
+                  async (response) => {
+                    if (!response.ok) throw new Error((await response.json()).error)
+                  },
+                )
+                setRemovePage(null)
+              })
+            }
+          >
+            Remove Page
+          </button>
+        </Dialog>
+      )}
       {oauthMessages[status] && (
         <p role="status">
           {oauthMessages[status]} {oauthResult.data?.missingScopes.join(', ')}
         </p>
       )}
+      {syncMessage && <p role="status">{syncMessage}</p>}
       {error && <p role="alert">{error}</p>}
       {connections.isPending && <p role="status">Loading Facebook connections…</p>}
       {connections.isError && (
@@ -234,12 +346,48 @@ export function MetaLeadAds({
       {connection && (
         <>
           <h3>Pages and forms</h3>
+          <p>The first automatic poll checks the last 15 minutes.</p>
+          <button className="button" disabled={busy} onClick={() => connect(connection.clientId)}>
+            Add Facebook Pages
+          </button>
           {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
             query.isError ? (
               <p role="alert" key={index}>
                 {query.error.message}
               </p>
             ) : null,
+          )}
+          {crmAdmin && (
+            <details>
+              <summary>Backfill past Meta leads</summary>
+              <form
+                className="toolbar"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const data = new FormData(event.currentTarget)
+                  void run(async () => {
+                    await api(root + '/backfill', scope, 'POST', {
+                      from: new Date(String(data.get('from'))).toISOString(),
+                      to: new Date(String(data.get('to'))).toISOString(),
+                    })
+                    setSyncMessage('Meta backfill queued.')
+                  })
+                }}
+              >
+                <label>
+                  From
+                  <input name="from" type="datetime-local" required />
+                </label>
+                <label>
+                  To
+                  <input name="to" type="datetime-local" required />
+                </label>
+                <button className="button" disabled={busy}>
+                  Queue backfill
+                </button>
+              </form>
+              <small>Choose a past date range of up to 30 days.</small>
+            </details>
           )}
           {(pages.isPending || forms.isPending) && <p role="status">Loading Pages and forms…</p>}
           {pages.data?.length === 0 && <p>No Pages are available for this connection.</p>}
@@ -261,6 +409,45 @@ export function MetaLeadAds({
                   />{' '}
                   {page.name}
                 </label>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={
+                    busy ||
+                    !forms.data?.some(
+                      (form) =>
+                        form.pageId === page._id && form.enabled && form.campaignConnectionId,
+                    )
+                  }
+                  onClick={() =>
+                    void run(async () => {
+                      await api(root + '/sync', scope, 'POST', { pageId: page._id })
+                      setSyncMessage('Meta lead sync queued for ' + page.name + '.')
+                    })
+                  }
+                >
+                  Sync Meta leads
+                </button>
+                <button type="button" className="button" onClick={() => setRemovePage(page)}>
+                  Remove Page
+                </button>
+                <small>
+                  {forms.data?.some((form) => form.pageId === page._id && form.enabled)
+                    ? 'Form enabled'
+                    : 'Enable a form'}
+                  {' - '}
+                  {forms.data?.some(
+                    (form) => form.pageId === page._id && form.enabled && form.campaignConnectionId,
+                  )
+                    ? 'Campaign mapped'
+                    : 'Map a campaign'}
+                  {' - '}
+                  {page.webhookSubscribed ? 'Webhook subscribed' : 'Webhook off'}
+                  {' - Last lead '}
+                  {page.lastLeadAt
+                    ? new Date(page.lastLeadAt).toLocaleString()
+                    : 'not received yet'}
+                </small>
                 <small>
                   Last webhook{' '}
                   {page.lastWebhookAt
@@ -488,5 +675,135 @@ export function MetaLeadAds({
         </Dialog>
       )}
     </section>
+  )
+}
+
+const pageLabels: Record<string, string> = {
+  available: 'Available',
+  already_connected_here: 'Already connected here',
+  unavailable: 'Unavailable: already connected elsewhere',
+  leads_access_missing: 'Leads access missing',
+  saved: 'Saved',
+}
+
+function MetaPagePicker({
+  scope,
+  selectionId,
+  onFinish,
+}: {
+  scope: string
+  selectionId: string
+  onFinish: (rows: { id: string; name?: string; status: string; message?: string }[]) => void
+}) {
+  const path = '/meta/oauth/selections/' + encodeURIComponent(selectionId)
+  const pending = useApi<{
+    pages: {
+      id: string
+      name?: string
+      status: string
+      workspaceId?: string
+      workspaceName?: string
+    }[]
+  }>(scope, path)
+  const [selected, setSelected] = useState<string[]>([])
+  const [confirmMove, setConfirmMove] = useState(false)
+  const moves = Object.fromEntries(
+    (pending.data?.pages ?? [])
+      .filter(
+        (page) =>
+          selected.includes(page.id) &&
+          page.status === 'unavailable' &&
+          page.workspaceId &&
+          page.workspaceId !== scope,
+      )
+      .map((page) => [page.id, page.workspaceId]),
+  )
+  const moving = Object.keys(moves).length > 0
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function finish(confirm: boolean) {
+    if (confirm && moving && !confirmMove) {
+      setConfirmMove(true)
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      if (confirm) {
+        const result = await api<{
+          results: { id: string; name?: string; status: string; message?: string }[]
+        }>(path, scope, 'POST', { pageIds: selected, ...(moving && { moves }) })
+        onFinish(result.results)
+      } else {
+        const result = await apiRequest(path, scope, 'DELETE')
+        if (!result.ok && result.status !== 404) throw new Error('Could not cancel Page selection.')
+        onFinish([])
+      }
+    } catch (error) {
+      setError((error as Error).message)
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title="Select Facebook Pages"
+      onClose={() => {
+        if (!busy) void finish(false)
+      }}
+    >
+      <p>Select only this client's Pages.</p>
+      {pending.isPending && <p role="status">Loading Facebook Pages…</p>}
+      {pending.isError && <p role="alert">{pending.error.message}</p>}
+      {error && <p role="alert">{error}</p>}
+      {pending.data?.pages.length === 0 && <p>No Pages are available for this login.</p>}
+      <ul className="row-list">
+        {pending.data?.pages.map((page) => (
+          <li key={page.id}>
+            <label>
+              <input
+                type="checkbox"
+                disabled={
+                  busy ||
+                  (page.status === 'unavailable' &&
+                    (!page.workspaceId || page.workspaceId === scope))
+                }
+                checked={selected.includes(page.id)}
+                onChange={(event) => {
+                  setConfirmMove(false)
+                  setSelected(
+                    event.target.checked
+                      ? [...selected, page.id]
+                      : selected.filter((id) => id !== page.id),
+                  )
+                }}
+              />{' '}
+              {page.name ?? page.id}
+            </label>
+            <small>
+              {pageLabels[page.status]}
+              {page.workspaceId && ' · ' + (page.workspaceName ?? page.workspaceId)}
+            </small>
+          </li>
+        ))}
+      </ul>
+      {confirmMove && (
+        <p role="status">
+          Moving these Pages disables their old mappings. Existing leads stay in their original
+          workspaces.
+        </p>
+      )}
+      <button className="button" disabled={busy} onClick={() => void finish(false)}>
+        Cancel
+      </button>
+      <button
+        className="button primary"
+        disabled={busy || !selected.length}
+        onClick={() => void finish(true)}
+      >
+        {confirmMove ? 'Confirm Page move' : 'Confirm Pages'}
+      </button>
+    </Dialog>
   )
 }

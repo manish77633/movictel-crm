@@ -1482,7 +1482,7 @@ function WorkspaceContent() {
                   </div>
                 )}
                 {leadSourceTab === 'Meta Lead Ads' && !demo && !preview ? (
-                  <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager />
+                  <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager crmAdmin={crmAdmin} />
                 ) : (
                   <GoogleSheets key={scope} scope={scope} refresh={state.refreshWorkspace} />
                 )}
@@ -2366,6 +2366,11 @@ function WorkspaceContent() {
                 </>
               )}
             </fieldset>
+            {scope && editingClient && dialog === 'edit-client-access' && (
+              <a className="button" target="_blank" rel="noreferrer" href={clientPreviewLink(scope, editingClient._id)}>
+                Preview as client
+              </a>
+            )}
           </ActionForm>
         </Dialog>
       )}

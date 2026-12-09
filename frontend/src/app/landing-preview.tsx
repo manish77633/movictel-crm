@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Image from 'next/image'
-import Link from 'next/link'
+import { LandingAccountLink } from './landing-session'
 import {
   ArrowDownRight,
   CalendarDays,
@@ -53,9 +53,7 @@ export function MobileMenu({ links }: { links: string[][] }) {
             {label}
           </a>
         ))}
-        <Link href="/account" onClick={close}>
-          Log in
-        </Link>
+        <LandingAccountLink onClick={close} />
       </nav>
     </details>
   )
