@@ -35,7 +35,7 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
       </div>
       <div className="customer pipeline-desktop-heading">
         <Avatar name={row.name} />
-        <button className="text-button" onClick={open}>
+        <button className="text-button" onClick={open} title={row.name}>
           {row.name}
         </button>
       </div>

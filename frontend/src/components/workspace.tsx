@@ -62,6 +62,7 @@ import {
   Dashboard,
   LeadTable,
   LeadTimestamp,
+  Source,
   Status,
   shortDate,
 } from './dashboard'
@@ -113,6 +114,13 @@ const adminTabs = [
 
 type View = (typeof navigation)[number][0]
 const primaryViews: readonly View[] = ['Overview', 'Leads', 'Pipeline', 'Support', 'Settings']
+const leadSourceOptions = [
+  { value: 'Google Sheets', label: 'Google Sheets' },
+  { value: 'Manual', label: 'Manual' },
+  { value: 'meta-lead-ads', label: 'Meta Lead Ads' },
+  { value: 'Facebook', label: 'Facebook' },
+  { value: 'Instagram', label: 'Instagram' },
+]
 function saveLead(input: Record<string, string>) {
   const phone = input.phone.replace(/[\s().-]/g, '')
   if (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) {
@@ -321,6 +329,9 @@ function WorkspaceContent() {
   const campaignSheets = sheets.data || []
   const activeCampaign = campaignSheets.find((sheet) => sheet._id === selectedSheet)
   const campaignSheetId = activeCampaign?._id
+  const canSyncSheets = activeCampaign
+    ? activeCampaign.kind !== 'meta'
+    : campaignSheets.some((campaign) => campaign.kind !== 'meta')
   const latestSheetSync =
     activeCampaign?.lastSyncAt ??
     campaignSheets
@@ -476,7 +487,10 @@ function WorkspaceContent() {
     .filter(
       (row) =>
         (!status || view === 'Pipeline' || row.status === status) &&
-        (!source || row.source === source) &&
+        (!source ||
+          (source === 'meta-lead-ads'
+            ? row.source === 'Facebook' || row.source === 'Instagram'
+            : row.source === source)) &&
         (!agent || row.assignedTo === agent) &&
         (!query ||
           [row.name, row.phone, row.email].some((part) =>
@@ -623,7 +637,7 @@ function WorkspaceContent() {
   if (demo && !state.demoLoaded) return <p>Loading workspace…</p>
   if (!demo && !scope)
     return (
-      <main className="account">
+      <main className="account crm-workspace-theme">
         <Link href="/" className="brand">
           <AudioLines />
           movictel-crm
@@ -731,7 +745,7 @@ function WorkspaceContent() {
   return (
     <div
       className={
-        'app-shell ' +
+        'app-shell crm-workspace-theme ' +
         (collapsed ? 'collapsed ' : '') +
         (drawer ? 'drawer-open ' : '') +
         (view === 'Support' ? 'support-workspace' : '')
@@ -995,24 +1009,26 @@ function WorkspaceContent() {
                     ))}
                   </select>
                 </label>
-                <div className="campaign-sync-actions">
-                  <small>
-                    {latestSheetSync
-                      ? 'Last sync ' + new Date(latestSheetSync).toLocaleString()
-                      : 'Waiting for first sync'}
-                  </small>
-                  {!preview && (adminPanel || workspace?.role === 'client') && (
-                    <button
-                      className="button"
-                      type="button"
-                      disabled={sheetSync.busy}
-                      onClick={() => void sheetSync.sync(campaignSheetId)}
-                    >
-                      <RefreshCw size={15} /> {sheetSync.busy ? 'Refreshing�' : 'Refresh leads'}
-                    </button>
-                  )}
-                </div>
-                <SyncFeedback feedback={sheetSync.feedback} />
+                {canSyncSheets && (
+                  <div className="campaign-sync-actions">
+                    <small>
+                      {latestSheetSync
+                        ? 'Last sync ' + new Date(latestSheetSync).toLocaleString()
+                        : 'Waiting for first sync'}
+                    </small>
+                    {!preview && (adminPanel || workspace?.role === 'client') && (
+                      <button
+                        className="button"
+                        type="button"
+                        disabled={sheetSync.busy}
+                        onClick={() => void sheetSync.sync(campaignSheetId)}
+                      >
+                        <RefreshCw size={15} /> {sheetSync.busy ? 'Refreshing�' : 'Refresh leads'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {canSyncSheets && <SyncFeedback feedback={sheetSync.feedback} />}
               </section>
             )}
           {(view === 'Overview' || view === 'Analytics') && (
@@ -1040,7 +1056,11 @@ function WorkspaceContent() {
                     onChange={(event) => setReportSource(event.target.value)}
                   >
                     <option value="">All lead sources</option>
-                    <option value="meta-lead-ads">Meta Lead Ads</option>
+                    {leadSourceOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                 )}
                 {range === 'custom' && (
@@ -1178,10 +1198,10 @@ function WorkspaceContent() {
                   accessibleLabel="Source filter"
                   icon={Layers3}
                   value={source}
-                  options={[
-                    { value: '', label: 'All sources' },
-                    ...['Google Sheets', 'Manual'].map((item) => ({ value: item, label: item })),
-                  ]}
+                  options={[{ value: '', label: 'All sources' }, ...leadSourceOptions]}
+                  renderOption={({ value, label }) =>
+                    value ? <Source name={label} /> : <span>{label}</span>
+                  }
                   onChange={(value) => {
                     setSource(value)
                     setPage(1)
@@ -1260,7 +1280,7 @@ function WorkspaceContent() {
                   )}
                 </>
               ) : (
-                <section className="surface">
+                <section className="surface lead-list-surface">
                   {canManage && selection.length > 0 && (
                     <header>
                       <span>{selection.length} selected</span>
@@ -1486,7 +1506,7 @@ function WorkspaceContent() {
                         aria-pressed={leadSourceTab === source}
                         onClick={() => setLeadSourceTab(source)}
                       >
-                        {source}
+                        <Source name={source} />
                       </button>
                     ))}
                   </div>
@@ -1904,7 +1924,9 @@ function WorkspaceContent() {
                   </div>
                   <div>
                     <dt>Source</dt>
-                    <dd>{row.source}</dd>
+                    <dd>
+                      <Source name={row.source} />
+                    </dd>
                   </div>
                   {(row.campaignSheetName || row.campaign) && (
                     <div>

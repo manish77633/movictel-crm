@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { api, apiRequest } from '../lib/api'
-import { Dialog } from './crm-forms'
+import { ActionForm, Dialog } from './crm-forms'
 import type { CampaignSheet } from './google-sheets'
 import { useApi } from './workspace-data'
 
@@ -137,6 +137,7 @@ export function MetaLeadAds({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [syncMessage, setSyncMessage] = useState('')
+  const [creatingCampaign, setCreatingCampaign] = useState(false)
   const connectionRows = connections.data?.configured ? connections.data.rows : undefined
   const connection = connectionRows?.find((row) => row._id === selection) ?? connectionRows?.[0]
   const root = connectionsPath + '/' + (connection?._id ?? '')
@@ -512,9 +513,30 @@ export function MetaLeadAds({
           )}
           <h3>Pages and forms</h3>
           <p>The first automatic poll checks the last 15 minutes.</p>
-          <button className="button" disabled={busy} onClick={() => connect(connection.clientId)}>
-            Add Facebook Pages
-          </button>
+          <div className="toolbar">
+            <button className="button" disabled={busy} onClick={() => connect(connection.clientId)}>
+              Add Facebook Pages
+            </button>
+            {manager && (
+              <button className="button" onClick={() => setCreatingCampaign(true)}>
+                Create Meta campaign
+              </button>
+            )}
+            <button
+              className="button"
+              disabled={
+                busy || !forms.data?.some((form) => form.enabled && form.campaignConnectionId)
+              }
+              onClick={() =>
+                void run(async () => {
+                  await api(root + '/sync', scope, 'POST')
+                  setSyncMessage('Meta lead import queued. Check Leads when it finishes.')
+                })
+              }
+            >
+              Sync Meta leads
+            </button>
+          </div>
           {[pages, forms, failures, ...(manager ? [datasets] : [])].map((query, index) =>
             query.isError ? (
               <p role="alert" key={index}>
@@ -661,11 +683,13 @@ export function MetaLeadAds({
                     }
                   >
                     <option value="">Unmapped</option>
-                    {campaigns.map((row) => (
-                      <option key={row._id} value={row._id}>
-                        {row.campaignName || row.tabName}
-                      </option>
-                    ))}
+                    {campaigns
+                      .filter((row) => row.kind === 'meta' || row._id === form.campaignConnectionId)
+                      .map((row) => (
+                        <option key={row._id} value={row._id}>
+                          {row.campaignName || row.tabName}
+                        </option>
+                      ))}
                   </select>
                 </label>
                 <small>
@@ -824,6 +848,23 @@ export function MetaLeadAds({
             ))}
           </ul>
         </>
+      )}
+      {creatingCampaign && (
+        <Dialog title="Create Meta campaign" onClose={() => setCreatingCampaign(false)}>
+          <ActionForm
+            label="Create campaign"
+            onSave={async ({ campaignName }) => {
+              await api('/meta/campaigns', scope, 'POST', { campaignName })
+              await cache.invalidateQueries({ queryKey: ['workspace', scope, '/campaign-sheets'] })
+              setCreatingCampaign(false)
+            }}
+          >
+            <label>
+              Campaign name
+              <input name="campaignName" maxLength={160} required autoFocus />
+            </label>
+          </ActionForm>
+        </Dialog>
       )}
       {disconnect && (
         <Dialog title="Disconnect Facebook?" onClose={() => setDisconnect(false)}>

@@ -295,7 +295,7 @@ test(
         if (path === '104')
           return Response.json({ error: { code: 190, message: pageToken } }, { status: 400 })
         if (path === '105') return json({ field_data: [{ name: 'invalid response' }] })
-        if (path === '100' || path === '101')
+        if (path === '100' || path === '101' || path === '110')
           return json({
             id: path,
             form_id: '20',
@@ -1123,6 +1123,53 @@ test(
           '/webhooks/facebook',
         )
       }
+      await t.test('Meta campaigns import leads without appearing in Google Sheets', async () => {
+        const body = { campaignName: 'Direct Meta leads' }
+        assert.equal((await request('/meta/campaigns', clientA, 'POST', body)).status, 403)
+        const created = await request('/meta/campaigns', owner, 'POST', body)
+        assert.equal(created.status, 201)
+        const direct = await created.json()
+        assert.equal(direct.kind, 'meta')
+        assert.equal((await request('/meta/campaigns', owner, 'POST', body)).status, 409)
+        const campaigns = await (await request('/campaign-sheets', owner)).json()
+        assert.ok(campaigns.some((row: { _id: string }) => row._id === direct._id))
+        const sheets = await (await request('/integrations/google-sheets', owner)).json()
+        assert.ok(sheets.connections.some((row: { _id: string }) => row._id === campaign))
+        assert.ok(!sheets.connections.some((row: { _id: string }) => row._id === direct._id))
+        assert.equal(
+          (
+            await request('/integrations/google-sheets/sync', owner, 'POST', {
+              campaignSheetId: direct._id,
+            })
+          ).status,
+          404,
+        )
+        assert.equal(
+          (
+            await request(root + '/forms/' + form._id, owner, 'PATCH', {
+              campaignConnectionId: direct._id,
+            })
+          ).status,
+          200,
+        )
+        try {
+          assert.equal((await deliver('110')).status, 200)
+          const delivery = await WebhookEvent.findOne({
+            workspaceId: workspace,
+            eventKey: workspace + ':110',
+          })
+          assert.ok(delivery)
+          await processEvent(String(delivery._id))
+          const lead = await Lead.findOne({ workspaceId: workspace, metaLeadId: '110' })
+          assert.equal(lead?.campaignSheetId, direct._id)
+          assert.equal(lead?.campaignSheetName, body.campaignName)
+        } finally {
+          await request(root + '/forms/' + form._id, owner, 'PATCH', {
+            campaignConnectionId: campaign,
+          })
+          await Lead.deleteOne({ workspaceId: workspace, metaLeadId: '110' })
+        }
+      })
       await t.test(
         'Blocked deliveries for known Pages retain retryable failure receipts without importing',
         async () => {

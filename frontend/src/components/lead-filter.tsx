@@ -1,8 +1,10 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Check, type LucideIcon } from 'lucide-react'
 import { Dialog } from './crm-forms'
+
+type FilterOption = { value: string; label: string }
 
 export function LeadFilter({
   label,
@@ -10,13 +12,15 @@ export function LeadFilter({
   icon: Icon,
   value,
   options,
+  renderOption,
   onChange,
 }: {
   label: string
   accessibleLabel: string
   icon: LucideIcon
   value: string
-  options: { value: string; label: string }[]
+  options: FilterOption[]
+  renderOption?: (option: FilterOption) => ReactNode
   onChange: (value: string) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -67,7 +71,7 @@ export function LeadFilter({
                     close()
                   }}
                 >
-                  <span>{option.label}</span>
+                  {renderOption ? renderOption(option) : <span>{option.label}</span>}
                   {option.value === value && <Check size={17} aria-hidden="true" />}
                 </button>
               </li>

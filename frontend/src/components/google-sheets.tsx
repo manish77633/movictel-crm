@@ -1,6 +1,6 @@
 'use client'
 import { useState } from 'react'
-import Image from 'next/image'
+import { GoogleSheetsIcon } from './google-sheets-icon'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftRight,
@@ -23,8 +23,9 @@ import { useApi } from './workspace-data'
 const path = '/integrations/google-sheets'
 export type CampaignSheet = {
   _id: string
+  kind?: 'meta'
   campaignName: string
-  tabName: string
+  tabName?: string
   tabs?: { sheetId: number; title: string }[]
   lastSyncAt?: string
   lastChangedAt?: string
@@ -226,7 +227,7 @@ function DuplicateSheetForm({
         Campaign name
         <input
           name="campaignName"
-          defaultValue={(row.campaignName || row.tabName).slice(0, 155) + ' copy'}
+          defaultValue={(row.campaignName || row.tabName || 'Campaign').slice(0, 155) + ' copy'}
           maxLength={160}
           required
         />
@@ -468,7 +469,7 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
       <div className="campaign-panel-header">
         <div className="integration-heading">
           <span className="integration-icon">
-            <Image src="/google-sheets-mark.png" alt="" width={27} height={27} unoptimized />
+            <GoogleSheetsIcon size={27} />
           </span>
           <div>
             <h2>Campaign sheets</h2>

@@ -3427,6 +3427,10 @@ dialog[open] {
   margin-block-end: 0.75rem;
 }
 
+.lead-source-tabs .source {
+  color: inherit;
+}
+
 .meta-connection-status {
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--line);
@@ -3506,16 +3510,6 @@ dialog[open] {
   min-width: 0;
 }
 
-.app-content [data-overview-refresh] .page-title:has(> div > h1) {
-  min-height: 0;
-  padding: 9px 0 16px;
-  border: 0;
-  border-bottom: 1px solid var(--overview-border);
-  border-radius: 0;
-  box-shadow: none;
-  background: transparent;
-}
-
 .app-content [data-overview-refresh] .page-title h1 {
   color: var(--overview-text);
   font-family: var(--font-inter), Inter, sans-serif;
@@ -3549,12 +3543,6 @@ dialog[open] {
   border-radius: 13px;
   background: var(--overview-surface);
   box-shadow: 0 1px 3px #1a315408;
-}
-
-.app-content [data-overview-refresh] .metrics > [data-metric='Total leads'] {
-  border-color: #cbd7ff;
-  background: #f6f8ff;
-  box-shadow: inset 0 2px var(--blue);
 }
 
 .app-content [data-overview-refresh] .metrics [data-metric] > span {
@@ -3667,9 +3655,6 @@ dialog[open] {
 }
 
 @media (max-width: 750px) {
-  .app-content [data-overview-refresh] .page-title:has(> div > h1) {
-    padding-bottom: 11px;
-  }
   .app-content [data-overview-refresh] .metrics > [data-metric] {
     min-height: 88px;
     row-gap: 7px;

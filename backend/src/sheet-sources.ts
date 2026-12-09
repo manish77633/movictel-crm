@@ -24,6 +24,7 @@ export const sheetSources = Router()
 export const sheetCampaigns = Router()
 export const sheetSyncInterval = 60_000
 const source = 'Google Sheets'
+const sheetsOnly = { kind: { $ne: 'meta' } } as const
 type Connection = InstanceType<typeof SheetConnection>
 type SelectedTab = { sheetId: number; title: string; generation?: string }
 type ImportResult = { imported: number; updated: number; skipped: number }
@@ -176,13 +177,14 @@ sheetCampaigns.get('/', async (req, res) => {
     ...(req.campaignSheetIds && { _id: { $in: req.campaignSheetIds } }),
   })
     .select(
-      'campaignName tabName sheetId tabSelections lastSyncAt lastChangedAt lastChangeImported lastChangeUpdated',
+      'kind campaignName tabName sheetId tabSelections lastSyncAt lastChangedAt lastChangeImported lastChangeUpdated',
     )
     .sort('createdAt')
     .lean()
   const rules = campaignTabRules(req.campaignTabs)
   res.json(
     rows.map(({ sheetId, tabSelections, ...row }) => {
+      if (row.kind === 'meta') return { ...row, tabs: [] }
       const rule = rules.find((rule) => rule.campaignSheetId === String(row._id))
       const tabs = selectedTabs({ ...row, sheetId, tabSelections })
         .filter((tab) => !rule || rule.tabIds.includes(tab.sheetId))
@@ -216,6 +218,7 @@ sheetSources.post('/sync', async (req, res) => {
     .parse(req.body ?? {})
   const rows = await SheetConnection.find({
     workspaceId: req.workspaceId,
+    ...sheetsOnly,
     ...(campaignSheetId && { _id: campaignSheetId }),
     ...(req.campaignSheetIds && { $and: [{ _id: { $in: req.campaignSheetIds } }] }),
   })
@@ -233,7 +236,7 @@ sheetSources.use(async (req, _res, next) => {
   next()
 })
 sheetSources.get('/', async (req, res) => {
-  const connections = await SheetConnection.find({ workspaceId: req.workspaceId })
+  const connections = await SheetConnection.find({ workspaceId: req.workspaceId, ...sheetsOnly })
     .select('-leaseUntil -legacyIds -importGeneration')
     .sort('createdAt')
     .lean()
@@ -332,6 +335,7 @@ sheetSources.patch('/:id/tabs', async (req, res) => {
   const current = await SheetConnection.findOne({
     _id: campaignSheetId,
     workspaceId: req.workspaceId,
+    ...sheetsOnly,
   })
   if (!current?.spreadsheetId) return failure(404, 'Campaign sheet not found.')
   if ((current.tabRevision ?? null) !== revision)
@@ -416,6 +420,7 @@ sheetSources.patch('/:id', async (req, res) => {
   const current = await SheetConnection.findOne({
     _id: campaignSheetId,
     workspaceId: req.workspaceId,
+    ...sheetsOnly,
   })
   if (!current) return failure(404, 'Campaign sheet not found.')
   const { spreadsheetId, sheetId } = sheetLink(url)
@@ -476,6 +481,7 @@ sheetSources.delete('/:id', async (req, res) => {
       {
         _id: campaignSheetId,
         workspaceId: req.workspaceId,
+        ...sheetsOnly,
         $or: [{ leaseUntil: null }, { leaseUntil: { $lte: new Date() } }],
       },
       { session },
@@ -548,6 +554,7 @@ export async function syncDueSheets(
   const batchId = randomUUID()
   try {
     for await (const row of SheetConnection.find({
+      ...sheetsOnly,
       $or: [{ lastAttemptAt: null }, { lastAttemptAt: { $lte: due } }],
     })
       .select('workspaceId')
@@ -579,6 +586,7 @@ export async function importSheet(
     {
       _id: campaignSheetId,
       workspaceId,
+      ...sheetsOnly,
       $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }],
       ...(due && { $and: [{ $or: [{ lastAttemptAt: null }, { lastAttemptAt: { $lte: due } }] }] }),
     },
