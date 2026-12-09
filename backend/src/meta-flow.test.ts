@@ -146,6 +146,7 @@ test(
       let scopes = requiredScopes.slice(1)
       let health = { is_valid: true, expires_at: Math.floor(Date.now() / 1000) + 30 * 86_400 }
       let failSubscribe = false
+      let otherPageFailure: 'transient' | 'invalid' | 'subscription' = 'transient'
       let adAccountAttempts = 0
       let pollMode: 'off' | 'overlap' | 'failed' = 'off'
       let refreshed = false
@@ -222,6 +223,12 @@ test(
         }
         if (['10', '11', '12', '13'].includes(path))
           return json({ id: path, name: 'Page', access_token: pageToken })
+        if (path === '13/leadgen_forms') {
+          if (otherPageFailure === 'transient') return json({ error: { is_transient: true } })
+          if (otherPageFailure === 'invalid') return json({ data: [{ id: 'not-a-meta-id' }] })
+          return json({ data: [{ id: '24', name: 'Other Page form' }] })
+        }
+        if (path === '13/subscribed_apps') return json({ success: false })
         if (path === '12/leadgen_forms')
           return Response.json({ error: { code: 200 } }, { status: 403 })
         if (path === '11/leadgen_forms')
@@ -488,6 +495,43 @@ test(
         assert.ok(!graphCalls.some(({ path }) => /^(11|13)(\/|$)/.test(path)))
       })
       assert.equal(adAccountAttempts, 2)
+      await t.test(
+        'Page confirmation distinguishes outages, malformed Graph data and unconfirmed subscriptions',
+        async () => {
+          const cases = [
+            ['transient', 'transient'],
+            ['invalid', 'provider_error'],
+            ['subscription', 'subscription_failed'],
+          ] as const
+          for (const [mode, status] of cases) {
+            otherPageFailure = mode
+            const receipt = mode.padEnd(43, 'x')
+            await MetaPendingConnection.create({
+              selectionId: receipt,
+              workspaceId: workspace,
+              clientId: clientA.memberId,
+              userId: owner.userId,
+              fbUserId: '456',
+              pages: [{ id: '13', name: 'Other Page' }],
+              encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+              scopes: requiredScopes,
+              expiresAt: new Date(Date.now() + 60_000),
+            })
+            const response = await request('/meta/oauth/selections/' + receipt, owner, 'POST', {
+              pageIds: ['13'],
+            })
+            assert.equal(response.status, 200)
+            const { results } = await response.json()
+            assert.equal(results[0].status, status)
+            assert.equal(results[0].name, 'Other Page')
+            assert.ok(results[0].message)
+            assert.equal(await MetaPage.exists({ pageId: '13' }), null)
+            assert.equal(await MetaLeadForm.exists({ formId: '24' }), null)
+            assert.equal(await MetaPendingConnection.findOne({ selectionId: receipt }), null)
+          }
+        },
+      )
+
       await MetaPage.updateOne(
         { workspaceId: workspace, pageId: '10' },
         { webhookSubscribed: false },

@@ -4,7 +4,7 @@ import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { env, required } from './config.js'
 import { transaction } from './database.js'
-import { graph, graphList, tokenResult, GraphError } from './graph.js'
+import { graph, graphList, tokenResult, GraphError, setLeadgenSubscription } from './graph.js'
 import { metaConfig } from './meta-config.js'
 import {
   FacebookForm,
@@ -309,9 +309,9 @@ export async function confirmMetaSelection(req: Request, res: Response) {
   const claimed = await MetaPendingConnection.findOneAndUpdate(query, { usedAt: new Date() })
   if (!claimed) return failure(404, 'Page selection expired or unavailable.')
   const { tokenCipher } = metaSettings()
-  const userToken = tokenCipher.decrypt(pending.encryptedUserToken!)
   const results = []
   try {
+    const userToken = tokenCipher.decrypt(pending.encryptedUserToken!)
     const accounts = z
       .array(asset.extend({ id: z.string().regex(/^act_\d+$/) }))
       .parse(await graphList('me/adaccounts', userToken, 'id,account_id,name'))
@@ -329,16 +329,25 @@ export async function confirmMetaSelection(req: Request, res: Response) {
         assetToken = pageAsset.parse(
           await graph(pageId, userToken, { fields: 'id,name,access_token' }),
         )
-        if (assetToken.id !== pageId) throw new Error('Unexpected Page response.')
+        if (assetToken.id !== pageId) throw new GraphError('provider_error')
         forms = z
           .array(asset)
           .parse(await graphList(pageId + '/leadgen_forms', assetToken.access_token, 'id,name'))
       } catch (error) {
-        if (!(error instanceof GraphError)) throw error
+        if (!(error instanceof GraphError || error instanceof z.ZodError)) throw error
+        const kind = error instanceof GraphError ? error.kind : 'provider_error'
+        const messages = {
+          permission_missing: 'Check Leads Access in Meta and reconnect.',
+          token_expired: 'Facebook access expired. Reconnect your Facebook account.',
+          rate_limited: 'Meta is limiting requests. Wait a moment, then reconnect and try again.',
+          transient: 'Meta is temporarily unavailable. Reconnect and try again.',
+          provider_error:
+            'Meta did not return valid Page or form details. Reconnect and try again.',
+        }
         results.push({
           ...label,
-          status: 'leads_access_missing',
-          message: 'Check Leads Access in Meta and reconnect.',
+          status: kind === 'permission_missing' ? 'leads_access_missing' : kind,
+          message: messages[kind],
         })
         continue
       }
@@ -549,32 +558,15 @@ async function savePage(
         { upsert: true, session },
       )
     if (!stored?.webhookSubscribed) {
-      if (other?.webhookSubscribed) {
-        await graph(
-          page.id + '/subscribed_apps',
-          tokenCipher.decrypt(other.encryptedPageToken!),
-          {},
-          undefined,
-          'DELETE',
-        )
-      }
+      const previousToken = other?.webhookSubscribed
+        ? tokenCipher.decrypt(other.encryptedPageToken!)
+        : undefined
+      if (previousToken) await setLeadgenSubscription(page.id, previousToken, false)
       try {
-        await graph(
-          page.id + '/subscribed_apps',
-          page.access_token,
-          {},
-          { subscribed_fields: 'leadgen' },
-        )
+        await setLeadgenSubscription(page.id, page.access_token, true)
         await MetaPage.updateOne({ _id: stored!._id }, { webhookSubscribed: true }, { session })
       } catch (error) {
-        if (other?.webhookSubscribed) {
-          await graph(
-            page.id + '/subscribed_apps',
-            tokenCipher.decrypt(other.encryptedPageToken!),
-            {},
-            { subscribed_fields: 'leadgen' },
-          )
-        }
+        if (previousToken) await setLeadgenSubscription(page.id, previousToken, true)
         throw error
       }
     }

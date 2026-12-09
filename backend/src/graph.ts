@@ -112,6 +112,18 @@ export async function graph<T>(
   }
 }
 
+export async function setLeadgenSubscription(pageId: string, token: string, enabled: boolean) {
+  const result = await graph(
+    pageId + '/subscribed_apps',
+    token,
+    {},
+    enabled ? { subscribed_fields: 'leadgen' } : undefined,
+    enabled ? 'POST' : 'DELETE',
+  )
+  if (!z.object({ success: z.literal(true) }).safeParse(result).success)
+    throw new GraphError('provider_error')
+}
+
 const listSchema = z.object({
   data: z.array(z.unknown()),
   paging: z

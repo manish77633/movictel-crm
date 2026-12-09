@@ -13,7 +13,7 @@ import {
   requireMeta,
   startMetaOAuth,
 } from './facebook-oauth.js'
-import { graph } from './graph.js'
+import { graph, setLeadgenSubscription } from './graph.js'
 import {
   FacebookPage,
   Integration,
@@ -306,15 +306,7 @@ export async function subscribeMetaPage(
 ) {
   if (!page.pageId || !page.encryptedPageToken) return failure(409, 'Reconnect the Page first.')
   const token = metaSettings().tokenCipher.decrypt(page.encryptedPageToken)
-  const result = await graph(
-    page.pageId + '/subscribed_apps',
-    token,
-    {},
-    enabled ? { subscribed_fields: 'leadgen' } : undefined,
-    enabled ? 'POST' : 'DELETE',
-  )
-  if (!z.object({ success: z.literal(true) }).safeParse(result).success)
-    return failure(502, 'Meta did not confirm the Page subscription change.')
+  await setLeadgenSubscription(page.pageId, token, enabled)
 }
 
 metaManagement.patch(root + '/pages/:pageId', async (req, res) => {
