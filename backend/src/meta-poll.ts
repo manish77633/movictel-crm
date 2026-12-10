@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { graphList, GraphError } from './graph.js'
 import { metaConfig } from './meta-config.js'
 import { importMetaLead, markMetaPageExpired } from './meta-intake.js'
+import { discoverDueMetaForms } from './meta-forms.js'
 import {
   Lead,
   Member,
@@ -40,10 +41,13 @@ const list = z.array(
 )
 
 export async function syncDueMetaForms(onFailure: (formId: string) => void, now = new Date()) {
-  if (!metaConfig.configured || !metaConfig.settings.META_AUTO_SYNC) return
+  if (!metaConfig.configured) return
+  await discoverDueMetaForms(onFailure, now)
+  if (!metaConfig.settings.META_AUTO_SYNC) return
   const { tokenCipher } = metaConfig
   const due = {
     enabled: true,
+    providerInactive: { $ne: true },
     campaignConnectionId: { $type: 'string' },
     $and: [
       { $or: [{ nextPollAt: null }, { nextPollAt: { $lte: now } }] },

@@ -203,6 +203,7 @@ export async function syncFacebook(
     workspaceId,
     pageId: { $in: pages.map((page) => String(page._id)) },
     enabled: true,
+    providerInactive: { $ne: true },
     campaignConnectionId: { $type: 'string' },
   }).lean()
   const sources = [

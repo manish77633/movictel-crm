@@ -9,6 +9,7 @@ import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
 import { metaConfig } from './meta-config.js'
 import { queueConversion } from './meta-conversions.js'
 import { saveMetaHealth } from './meta-health.js'
+import { discoverMetaForms } from './meta-forms.js'
 import { normalizeLead } from './meta-lead-fields.js'
 import {
   Activity,
@@ -72,6 +73,7 @@ async function target(workspaceId: string, value: Delivery, session?: ClientSess
     pageId: value.metaPageId,
     formId: value.formId,
     enabled: true,
+    providerInactive: { $ne: true },
   })
     .session(session ?? null)
     .lean()
@@ -181,7 +183,30 @@ async function notifyHighMetaLatency(
 
 export async function importMetaLead(workspaceId: string, value: Delivery) {
   if (!metaConfig.configured) return 'ignored'
-  const route = await target(workspaceId, value)
+  let route = await target(workspaceId, value)
+  if (
+    !route &&
+    !value.historical &&
+    (await MetaPage.exists({
+      workspaceId,
+      _id: value.metaPageId,
+      pageId: value.pageId,
+      webhookSubscribed: true,
+      defaultCampaignId: { $type: 'string' },
+    }))
+  ) {
+    await discoverMetaForms(workspaceId, value.metaPageId)
+    route = await target(workspaceId, value)
+    if (
+      !route &&
+      !(await MetaLeadForm.exists({
+        workspaceId,
+        pageId: value.metaPageId,
+        formId: value.formId,
+      }))
+    )
+      throw new GraphError('not_found')
+  }
   if (!route) return 'ignored'
   let fetched
   try {

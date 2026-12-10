@@ -80,7 +80,15 @@ test(
       const address = api.address()
       assert.ok(address && typeof address !== 'string')
       const origin = 'http://127.0.0.1:' + address.port + '/api/v1'
-      const workspaceId = String((await Workspace.create({ name: 'Conversion Workspace' }))._id)
+      const workspaceId = String(
+        (
+          await Workspace.create({
+            name: 'Conversion Workspace',
+            metaFeedbackEnabled: true,
+            metaFeedbackSendContact: true,
+          })
+        )._id,
+      )
       const otherWorkspace = String((await Workspace.create({ name: 'Other Workspace' }))._id)
       async function account(
         name: string,
@@ -157,6 +165,15 @@ test(
       globalThis.fetch = async (input, init) => {
         const url = new URL(String(input))
         assert.equal(url.origin, 'https://graph.facebook.com')
+        if (url.pathname === '/v23.0/451/leadgen_forms')
+          return Response.json({ data: [{ id: '556', name: 'New test form' }] })
+        if (url.pathname === '/v23.0/123456789012398')
+          return Response.json({
+            id: '123456789012398',
+            form_id: '556',
+            created_time: new Date(Date.now() - 60_000).toISOString(),
+            field_data: [{ name: 'full_name', values: ['Synthetic New Form Lead'] }],
+          })
         if (url.pathname === '/v23.0/123456789012399')
           return Response.json({
             id: '123456789012399',
@@ -379,7 +396,7 @@ test(
           const cases = [
             [await makeLead(), 'Follow-up', 'stage_unmapped'],
             [await makeLead({ metaLeadId: undefined }), 'Contacted', 'no_lead_id'],
-            [await makeLead({ consent: 'opted_out' }), 'Contacted', 'consent_not_granted'],
+            [await makeLead({ consent: 'opted_out' }), 'Contacted', 'lead_opted_out'],
             [
               await makeLead({ metaConnectionId: String(noDataset._id) }),
               'Contacted',
@@ -521,7 +538,7 @@ test(
           assert.ok(
             health.recentSkipped.some(
               (event: { stage: string; errorClass: string }) =>
-                event.stage === 'Contacted' && event.errorClass === 'consent_not_granted',
+                event.stage === 'Contacted' && event.errorClass === 'lead_opted_out',
             ),
           )
           assert.ok(
@@ -551,6 +568,69 @@ test(
             ])
               assert.ok(!line.includes(secret))
           assert.ok(calls.every((call) => !call.body.test_event_code))
+        },
+      )
+
+      await t.test(
+        'New Page form imports with unknown WhatsApp consent and feedback sends only the lead ID',
+        async () => {
+          const settings = '/meta/feedback-settings'
+          assert.equal(
+            (await request(settings, clientA, 'PUT', { enabled: false, sendContact: false }))
+              .status,
+            403,
+          )
+          assert.equal(
+            (await request(settings, owner, 'PUT', { enabled: false, sendContact: false })).status,
+            200,
+          )
+          const pageCampaign = await SheetConnection.create({
+            workspaceId,
+            campaignName: 'Test Page',
+            kind: 'meta',
+          })
+          const page = await MetaPage.create({
+            workspaceId,
+            connectionId,
+            pageId: '451',
+            encryptedPageToken: metaConfig.tokenCipher.encrypt('synthetic-page-token'),
+            webhookSubscribed: true,
+            defaultCampaignId: String(pageCampaign._id),
+          })
+          const source = {
+            metaPageId: String(page._id),
+            pageId: '451',
+            formId: '556',
+            leadId: '123456789012398',
+          }
+          assert.equal(await importMetaLead(workspaceId, source), 'processed')
+          assert.equal(await importMetaLead(workspaceId, source), 'processed')
+          const imported = await Lead.findOne({ workspaceId, metaLeadId: source.leadId })
+          assert.equal(imported?.campaignSheetId, String(pageCampaign._id))
+          assert.equal(imported?.consent, 'unknown')
+          assert.equal((await rows(imported!._id))[0].errorClass, 'feedback_disabled')
+          assert.equal(
+            (await request(settings, owner, 'PUT', { enabled: true, sendContact: false })).status,
+            400,
+          )
+          assert.equal(
+            (
+              await request(settings, owner, 'PUT', {
+                enabled: true,
+                sendContact: false,
+                acknowledgment: 'meta-crm-feedback-v1',
+              })
+            ).status,
+            200,
+          )
+          assert.equal((await move(imported!._id, 'Interested')).status, 200)
+          const qualified = (await rows(imported!._id)).find(
+            (event) => event.stage === 'Interested',
+          )
+          assert.ok(qualified)
+          await run(qualified)
+          assert.equal((await LeadEvent.findById(qualified._id))?.status, 'sent')
+          assert.deepEqual(calls.at(-1)?.body.data[0].user_data, { lead_id: source.leadId })
         },
       )
     } finally {

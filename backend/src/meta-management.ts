@@ -34,6 +34,7 @@ import {
 import { authenticate, failure, manager, publish, workspaced } from './runtime.js'
 import { id, line } from './validation.js'
 import { metaDelivery } from './meta-intake.js'
+import { enableMetaPageAutoImport } from './meta-forms.js'
 import { registerEvent } from './webhooks.js'
 
 export const metaManagement = Router()
@@ -300,7 +301,9 @@ metaManagement.get(root + '/pages', async (req, res) => {
   const row = await visibleMetaConnection(req)
   res.json(
     await MetaPage.find({ workspaceId: row.workspaceId, connectionId: String(row._id) })
-      .select('pageId name webhookSubscribed lastWebhookAt lastLeadAt lastPollRecoveryAt')
+      .select(
+        'pageId name webhookSubscribed lastWebhookAt lastLeadAt lastPollRecoveryAt defaultCampaignId',
+      )
       .sort('name')
       .lean(),
   )
@@ -313,7 +316,7 @@ metaManagement.get(root + '/forms', async (req, res) => {
   })
   res.json(
     await MetaLeadForm.find({ workspaceId: row.workspaceId, pageId: { $in: pages.map(String) } })
-      .select('pageId formId name enabled campaignConnectionId lastPolledAt')
+      .select('pageId formId name enabled campaignConnectionId lastPolledAt providerInactive')
       .sort('name')
       .lean(),
   )
@@ -344,6 +347,7 @@ metaManagement.post(root + '/sync', async (req, res) => {
       workspaceId,
       pageId: { $in: pages.map(String) },
       enabled: true,
+      providerInactive: { $ne: true },
       campaignConnectionId: { $type: 'string' },
     }))
   )
@@ -475,6 +479,23 @@ metaManagement.patch(root + '/pages/:pageId', async (req, res) => {
     }
   })
   res.json({ enabled })
+})
+
+metaManagement.post(root + '/pages/:pageId/auto-import', async (req, res) => {
+  const row = await visibleMetaConnection(req)
+  const workspaceId = row.workspaceId
+  const defaultCampaignId = await transaction(async (session) => {
+    const page = await MetaPage.findOne({
+      workspaceId,
+      connectionId: String(row._id),
+      _id: id.parse(req.params.pageId),
+    }).session(session)
+    if (!page) return failure(404, 'Page not found.')
+    if (!page.webhookSubscribed) return failure(409, 'Enable the Page webhook first.')
+    return page.defaultCampaignId ?? enableMetaPageAutoImport(page, session)
+  })
+  publish(workspaceId)
+  res.json({ defaultCampaignId })
 })
 
 const formChange = z

@@ -1906,6 +1906,41 @@ test(
         },
       )
 
+      await t.test(
+        'Page confirmation enables existing forms and creates their default campaign',
+        async () => {
+          otherPageFailure = 'database'
+          const selectionId = 'a'.repeat(43)
+          await MetaPendingConnection.create({
+            selectionId,
+            workspaceId: workspace,
+            userId: owner.userId,
+            fbUserId: '456',
+            pages: [{ id: '13', name: 'Other Page' }],
+            encryptedUserToken: metaConfig.tokenCipher.encrypt(long),
+            scopes: requiredScopes,
+            expiresAt: new Date(Date.now() + 60_000),
+          })
+          const response = await request('/meta/oauth/selections/' + selectionId, owner, 'POST', {
+            pageIds: ['13'],
+            autoImport: true,
+          })
+          assert.equal(response.status, 200)
+          assert.equal((await response.json()).results[0].status, 'saved')
+          const page = await MetaPage.findOne({ workspaceId: workspace, pageId: '13' })
+          assert.ok(page?.defaultCampaignId)
+          assert.equal(page.webhookSubscribed, true)
+          const form = await MetaLeadForm.findOne({
+            workspaceId: workspace,
+            pageId: String(page._id),
+            formId: '24',
+          })
+          assert.equal(form?.enabled, true)
+          assert.equal(form?.campaignConnectionId, page.defaultCampaignId)
+          assert.equal((await SheetConnection.findById(page.defaultCampaignId))?.kind, 'meta')
+        },
+      )
+
       await t.test('OAuth callback is rate-limited before contacting Meta', async () => {
         const previousCalls = graphCalls.length
         let limited: Response | undefined

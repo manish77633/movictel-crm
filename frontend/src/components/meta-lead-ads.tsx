@@ -28,6 +28,7 @@ type Page = {
   _id: string
   name: string
   webhookSubscribed: boolean
+  defaultCampaignId?: string
   lastWebhookAt?: string
   lastLeadAt?: string
   lastPollRecoveryAt?: string
@@ -37,6 +38,7 @@ type LeadForm = {
   pageId: string
   name: string
   enabled: boolean
+  providerInactive?: boolean
   campaignConnectionId?: string
   lastPolledAt?: string
 }
@@ -188,6 +190,11 @@ export function MetaLeadAds({
   const datasets = useApi<Dataset[]>(scope, root + '/datasets', enabled && manager)
   const failures = useApi<Failure[]>(scope, root + '/failures', enabled)
   const mappings = useApi<Mapping[]>(scope, '/meta/stage-mappings', enabled && manager)
+  const feedback = useApi<{ enabled: boolean; sendContact: boolean; acknowledgment: string }>(
+    scope,
+    '/meta/feedback-settings',
+    enabled && manager,
+  )
   const health = useApi<{
     counts: Record<string, number>
     recent: { _id: string; stage: string; errorClass?: string }[]
@@ -447,7 +454,7 @@ export function MetaLeadAds({
             <div className="meta-section-heading">
               <div>
                 <h3>Pages and forms</h3>
-                <p>Choose which Pages send leads and map each form to a campaign.</p>
+                <p>New forms on Pages connected with automatic import use the Page campaign.</p>
               </div>
             </div>
             <div className="meta-actions meta-setup-actions">
@@ -572,7 +579,22 @@ export function MetaLeadAds({
                   <button type="button" className="button" onClick={() => setRemovePage(page)}>
                     Remove Page
                   </button>
+                  {page.webhookSubscribed && !page.defaultCampaignId && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() =>
+                          api(root + '/pages/' + page._id + '/auto-import', scope, 'POST'),
+                        )
+                      }
+                    >
+                      Enable automatic import
+                    </button>
+                  )}
                   <div className="meta-page-checks">
+                    {page.defaultCampaignId && <span>Automatic form import</span>}
                     <span>
                       {forms.data?.some((form) => form.pageId === page._id && form.enabled)
                         ? 'Form enabled'
@@ -631,15 +653,17 @@ export function MetaLeadAds({
                 <li key={form._id}>
                   <label className="meta-setting">
                     <span>
-                      {form.name}
-                      <small>Import leads</small>
+                      {form.name || 'Facebook form'}
+                      <small>
+                        {form.providerInactive ? 'Unavailable on Meta' : 'Import leads'}
+                      </small>
                     </span>
                     <input
                       className="meta-switch"
                       role="switch"
                       type="checkbox"
-                      checked={form.enabled}
-                      disabled={busy}
+                      checked={form.enabled && !form.providerInactive}
+                      disabled={busy || form.providerInactive}
                       onChange={(event) =>
                         void run(() =>
                           api(root + '/forms/' + form._id, scope, 'PATCH', {
@@ -691,49 +715,112 @@ export function MetaLeadAds({
               hidden={activeView !== 'conversions'}
               aria-label="Conversions settings"
             >
-              <div className="meta-section-heading">
-                <div>
-                  <h3>Stage events</h3>
-                  <p>Choose the Meta event for each CRM lead stage.</p>
+              <h3>Meta conversion feedback</h3>
+              {feedback.isPending && <p role="status">Loading feedback settings…</p>}
+              {feedback.isError && <p role="alert">{feedback.error.message}</p>}
+              {feedback.data && (
+                <form
+                  key={String(feedback.data.enabled) + String(feedback.data.sendContact)}
+                  className="form"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    const values = new FormData(event.currentTarget)
+                    const enable =
+                      (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') !==
+                      'disable'
+                    if (enable && !feedback.data?.enabled && !values.has('acknowledged')) return
+                    void run(() =>
+                      api('/meta/feedback-settings', scope, 'PUT', {
+                        enabled: enable,
+                        sendContact: values.has('sendContact'),
+                        acknowledgment: feedback.data?.acknowledgment,
+                      }),
+                    )
+                  }}
+                >
+                  <p>
+                    {feedback.data.enabled
+                      ? datasets.data?.some(
+                          (dataset) => dataset.connectionDefault && dataset.hasToken,
+                        )
+                        ? 'Feedback is enabled and a default dataset is configured.'
+                        : 'Feedback is enabled. Add a dataset below to send lead stages to Meta.'
+                      : 'Enable once for this workspace to send lead stages to Meta.'}
+                  </p>
+                  {!feedback.data.enabled && (
+                    <label>
+                      <input type="checkbox" name="acknowledged" required /> I confirm that we can
+                      share lead-stage data with Meta and have provided the required disclosures.
+                    </label>
+                  )}
+                  <details>
+                    <summary>Contact matching options</summary>
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="sendContact"
+                        defaultChecked={feedback.data.sendContact}
+                      />{' '}
+                      Include hashed email and phone when available
+                    </label>
+                  </details>
+                  <button className="button" disabled={busy}>
+                    {feedback.data.enabled ? 'Save matching options' : 'Enable feedback'}
+                  </button>
+                  {feedback.data.enabled && (
+                    <button className="button" disabled={busy} value="disable">
+                      Disable feedback
+                    </button>
+                  )}
+                </form>
+              )}
+              <details>
+                <summary>Stage mappings</summary>
+                <div className="meta-section-heading">
+                  <div>
+                    <h3>Stage events</h3>
+                    <p>Choose the Meta event for each CRM lead stage.</p>
+                  </div>
                 </div>
-              </div>
-              <div className="meta-stage-list">
-                {mappings.isPending && <p role="status">Loading mappings…</p>}
-                {mappings.isError && <p role="alert">{mappings.error.message}</p>}
-                {mappings.data?.map((mapping) => (
-                  <form
-                    key={mapping.stage + mapping.eventName + mapping.enabled}
-                    className="form meta-stage-form"
-                    onSubmit={(event) => {
-                      event.preventDefault()
-                      const values = new FormData(event.currentTarget)
-                      void run(() =>
-                        api(
-                          '/meta/stage-mappings/' + encodeURIComponent(mapping.stage),
-                          scope,
-                          'PATCH',
-                          {
-                            eventName: values.get('event'),
-                            enabled: values.has('enabled'),
-                          },
-                        ),
-                      )
-                    }}
-                  >
-                    <fieldset disabled={busy || mapping.stage === 'Follow-up'}>
-                      <legend>{mapping.stage}</legend>
-                      <label>
-                        Event name <input name="event" defaultValue={mapping.eventName} required />
-                      </label>
-                      <label className="meta-stage-enabled">
-                        <input type="checkbox" name="enabled" defaultChecked={mapping.enabled} />{' '}
-                        Enabled
-                      </label>
-                      <button className="button">Save mapping</button>
-                    </fieldset>
-                  </form>
-                ))}
-              </div>
+                <div className="meta-stage-list">
+                  {mappings.isPending && <p role="status">Loading mappings…</p>}
+                  {mappings.isError && <p role="alert">{mappings.error.message}</p>}
+                  {mappings.data?.map((mapping) => (
+                    <form
+                      key={mapping.stage + mapping.eventName + mapping.enabled}
+                      className="form meta-stage-form"
+                      onSubmit={(event) => {
+                        event.preventDefault()
+                        const values = new FormData(event.currentTarget)
+                        void run(() =>
+                          api(
+                            '/meta/stage-mappings/' + encodeURIComponent(mapping.stage),
+                            scope,
+                            'PATCH',
+                            {
+                              eventName: values.get('event'),
+                              enabled: values.has('enabled'),
+                            },
+                          ),
+                        )
+                      }}
+                    >
+                      <fieldset disabled={busy || mapping.stage === 'Follow-up'}>
+                        <legend>{mapping.stage}</legend>
+                        <label>
+                          Event name{' '}
+                          <input name="event" defaultValue={mapping.eventName} required />
+                        </label>
+                        <label className="meta-stage-enabled">
+                          <input type="checkbox" name="enabled" defaultChecked={mapping.enabled} />{' '}
+                          Enabled
+                        </label>
+                        <button className="button">Save mapping</button>
+                      </fieldset>
+                    </form>
+                  ))}
+                </div>
+              </details>
               <div className="meta-section-heading">
                 <div>
                   <h3>Conversion datasets</h3>
@@ -876,6 +963,10 @@ export function MetaLeadAds({
                         <li key={item._id}>
                           {item.stage} ·{' '}
                           {item.errorClass?.replaceAll('_', ' ') ?? 'Reason unavailable'}
+                          {item.errorClass === 'feedback_disabled' &&
+                            ' · Enable Meta conversion feedback in Conversions.'}
+                          {item.errorClass === 'no_dataset' &&
+                            ' · Save a dataset token for this connection in Conversions.'}
                         </li>
                       ))}
                     </ul>
@@ -1150,7 +1241,7 @@ function MetaPagePicker({
       if (confirm) {
         const result = await api<{
           results: { id: string; name?: string; status: string; message?: string }[]
-        }>(path, scope, 'POST', { pageIds: selected, ...(moving && { moves }) })
+        }>(path, scope, 'POST', { pageIds: selected, autoImport: true, ...(moving && { moves }) })
         onFinish(result.results)
       } else {
         const result = await apiRequest(path, scope, 'DELETE')

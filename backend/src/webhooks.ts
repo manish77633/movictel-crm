@@ -131,13 +131,16 @@ webhooks.post('/:provider', async (req, res) => {
           pageId: metaPageId,
           formId,
         }).lean()
-        const reason = !form
-          ? 'unknown_form'
-          : !page.webhookSubscribed || !form.enabled
-            ? 'disabled_form'
-            : !form.campaignConnectionId
-              ? 'unmapped_form'
-              : undefined
+        const reason =
+          !form || form.providerInactive
+            ? page.defaultCampaignId
+              ? undefined
+              : 'unknown_form'
+            : !page.webhookSubscribed || !form.enabled
+              ? 'disabled_form'
+              : !form.campaignConnectionId
+                ? 'unmapped_form'
+                : undefined
         if (reason) log.info({ reason }, 'Ignored Meta delivery')
         if (
           page.webhookSubscribed &&

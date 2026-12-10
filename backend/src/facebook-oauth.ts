@@ -7,6 +7,7 @@ import { transaction } from './database.js'
 import { log } from './logging.js'
 import { graph, graphList, tokenResult, GraphError, setLeadgenSubscription } from './graph.js'
 import { metaConfig } from './meta-config.js'
+import { enableMetaPageAutoImport } from './meta-forms.js'
 import {
   FacebookForm,
   FacebookPage,
@@ -294,10 +295,11 @@ export async function cancelMetaSelection(req: Request, res: Response) {
 
 export async function confirmMetaSelection(req: Request, res: Response) {
   const { pending, query, admin } = await pendingSelection(req)
-  const { pageIds, moves } = z
+  const { pageIds, moves, autoImport } = z
     .object({
       pageIds: z.array(providerId).min(1).max(100),
       moves: z.record(providerId, id).optional(),
+      autoImport: z.boolean().default(false),
     })
     .strict()
     .parse(req.body)
@@ -367,6 +369,7 @@ export async function confirmMetaSelection(req: Request, res: Response) {
           { ...assetToken, forms },
           accounts,
           moves?.[pageId],
+          autoImport,
         )
         results.push({ ...label, status: 'saved' })
       } catch (error) {
@@ -395,6 +398,7 @@ async function savePage(
   page: z.infer<typeof pageAsset> & { forms: z.infer<typeof asset>[] },
   accounts: z.infer<typeof asset>[],
   moveFrom?: string,
+  autoImport = false,
 ) {
   const { tokenCipher } = metaSettings()
   const scope = { workspaceId: state.workspaceId }
@@ -520,19 +524,28 @@ async function savePage(
         { new: true, upsert: true, session },
       )
       const formScope = { ...scope, pageId: String(stored!._id) }
+      let defaultCampaignId = stored!.defaultCampaignId
+      if (autoImport && !defaultCampaignId)
+        defaultCampaignId = await enableMetaPageAutoImport(stored!, session)
       for (const form of page.forms)
         await MetaLeadForm.updateOne(
           { ...formScope, formId: form.id },
           {
-            name: form.name,
-            ...(legacySelected.includes(form.id) && { enabled: true }),
+            $set: {
+              name: form.name,
+              ...(defaultCampaignId && { providerInactive: false }),
+              ...(!defaultCampaignId && legacySelected.includes(form.id) && { enabled: true }),
+            },
+            ...(defaultCampaignId && {
+              $setOnInsert: { enabled: true, campaignConnectionId: defaultCampaignId },
+            }),
           },
           { upsert: true, session },
         )
-      await MetaLeadForm.deleteMany(
-        { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } },
-        { session },
-      )
+      const missingForms = { ...formScope, formId: { $nin: page.forms.map((form) => form.id) } }
+      if (defaultCampaignId)
+        await MetaLeadForm.updateMany(missingForms, { providerInactive: true }, { session })
+      else await MetaLeadForm.deleteMany(missingForms, { session })
       if (!state.clientId) {
         await FacebookForm.updateMany(
           { ...scope, pageId: page.id },

@@ -21,6 +21,7 @@ import { digest } from './security.js'
 import { statuses } from './validation.js'
 
 export const conversionType = 'meta.crm_stage'
+export const metaFeedbackAcknowledgment = 'meta-crm-feedback-v1'
 const day = 86_400_000
 export const conversionStage = z.enum(statuses)
 export const conversionEventName = z
@@ -160,6 +161,9 @@ export async function queueConversion(
 ) {
   if (!row.metaLeadId && !row.metaFormId && !row.metaConnectionId) return
   const { workspaceId } = row
+  const workspace = await Workspace.findOne({ _id: workspaceId, archivedAt: null })
+    .session(session)
+    .lean()
   const leadId = String(row._id)
   const mapping = (await stageMappings(workspaceId, session)).find((item) => item.stage === stage)
   const connection = await conversionConnection(row, session)
@@ -176,21 +180,23 @@ export async function queueConversion(
       ? 'no_lead_id'
       : !mapping?.enabled
         ? 'stage_unmapped'
-        : row.consent !== 'granted'
-          ? 'consent_not_granted'
-          : !inWindow(occurredAt, row.receivedAt ?? row.createdAt, occurredAt)
-            ? 'outside_time_window'
-            : !connection ||
-                !['active', undefined].includes(connection.status) ||
-                connection.health === 'invalid' ||
-                connection.conversionTokenInvalidAt ||
-                (connection.tokenExpiresAt && connection.tokenExpiresAt <= occurredAt)
-              ? 'connection_unavailable'
-              : !dataset
-                ? 'no_dataset'
-                : !metaConfig.configured
-                  ? 'meta_not_configured'
-                  : undefined
+        : row.consent === 'opted_out'
+          ? 'lead_opted_out'
+          : !workspace?.metaFeedbackEnabled
+            ? 'feedback_disabled'
+            : !inWindow(occurredAt, row.receivedAt ?? row.createdAt, occurredAt)
+              ? 'outside_time_window'
+              : !connection ||
+                  !['active', undefined].includes(connection.status) ||
+                  connection.health === 'invalid' ||
+                  connection.conversionTokenInvalidAt ||
+                  (connection.tokenExpiresAt && connection.tokenExpiresAt <= occurredAt)
+                ? 'connection_unavailable'
+                : !dataset
+                  ? 'no_dataset'
+                  : !metaConfig.configured
+                    ? 'meta_not_configured'
+                    : undefined
   const eventId = digest([leadId, stage, occurredAt.toISOString(), changeId].join(':'))
   await LeadEvent.updateOne(
     { eventId },
@@ -211,7 +217,7 @@ export async function queueConversion(
         attempts: 0,
         ...(!errorClass && {
           metaLeadId: row.metaLeadId,
-          ...hashConversionContact(row.email, row.phone),
+          ...(workspace?.metaFeedbackSendContact && hashConversionContact(row.email, row.phone)),
         }),
       },
     },
@@ -281,17 +287,19 @@ export async function processConversion(eventId: string, now = new Date()) {
     if (!event.occurredAt || !event.metaLeadId || !event.eventName)
       return await finish('skipped', 'no_lead_id')
     const row = await Lead.findOne({ workspaceId, _id: event.leadId, archivedAt: null }).lean()
+    const workspace = await Workspace.findOne({ _id: workspaceId, archivedAt: null }).lean()
     if (
       !row ||
       row.metaLeadId !== event.metaLeadId ||
       (row.metaClientId ?? null) !== (event.clientId ?? null) ||
       (row.campaignSheetId ?? null) !== (event.campaignId ?? null) ||
-      !(await Workspace.exists({ _id: workspaceId, archivedAt: null }))
+      !workspace
     )
       return await finish('skipped', 'lead_unavailable')
     if (!inWindow(event.occurredAt, row.receivedAt ?? row.createdAt, now))
       return await finish('skipped', 'outside_time_window')
-    if (row.consent !== 'granted') return await finish('skipped', 'consent_not_granted')
+    if (row.consent === 'opted_out') return await finish('skipped', 'lead_opted_out')
+    if (!workspace.metaFeedbackEnabled) return await finish('skipped', 'feedback_disabled')
     const earlier = await LeadEvent.exists({
       workspaceId,
       leadId: event.leadId,
@@ -344,8 +352,10 @@ export async function processConversion(eventId: string, now = new Date()) {
         eventName: event.eventName,
         occurredAt: event.occurredAt,
         metaLeadId: event.metaLeadId,
-        hashedEmail: event.hashedEmail,
-        hashedPhone: event.hashedPhone,
+        ...(workspace.metaFeedbackSendContact && {
+          hashedEmail: event.hashedEmail,
+          hashedPhone: event.hashedPhone,
+        }),
       })
       const token = metaConfig.tokenCipher.decrypt(dataset.encryptedAccessToken)
       const accepted = resultSchema.parse(
