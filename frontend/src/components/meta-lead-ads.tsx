@@ -830,6 +830,10 @@ export function MetaLeadAds({
                 Enter an Events Manager or system user token for this dataset. Upload events within
                 seven days of the recorded stage change.
               </p>
+              <p>
+                Saving stores the token securely. Meta confirms access when the first CRM event is
+                sent, so a token that cannot read dataset details can still be saved.
+              </p>
               <form key={root} className="form meta-dataset-form" onSubmit={saveDataset}>
                 <label>
                   Dataset ID{' '}

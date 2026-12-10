@@ -72,6 +72,7 @@ test(
       body: { data: Record<string, unknown>[]; test_event_code?: string }
     }[] = []
     let mode: 'ok' | 'retry' | 'expired' = 'ok'
+    let datasetMetadataReads = 0
     try {
       await db.query('CREATE DATABASE ' + schema)
       dbUrl.pathname = '/' + schema
@@ -185,10 +186,11 @@ test(
             ],
           })
         if (init?.method === 'GET' && /^\/v23\.0\/\d+$/.test(url.pathname)) {
-          assert.equal(url.searchParams.get('fields'), 'id')
-          assert.ok(new Headers(init?.headers).get('Authorization')?.startsWith('Bearer '))
-          if (url.pathname.endsWith('/996')) return Response.json({ id: '995' })
-          return Response.json({ id: url.pathname.split('/').at(-1) })
+          datasetMetadataReads += 1
+          return Response.json(
+            { error: { code: 100, message: 'Missing Permission' } },
+            { status: 400 },
+          )
         }
         assert.match(url.pathname, /^\/v23\.0\/\d+\/events$/)
         assert.equal(init?.method, 'POST')
@@ -274,8 +276,9 @@ test(
             200,
           )
           assert.equal((await putDataset(datasetToken, otherOwner)).status, 404)
-          assert.equal((await putDataset(datasetToken, owner, [], '996', false)).status, 400)
-          assert.equal(await MetaDataset.countDocuments({ workspaceId, datasetId: '996' }), 0)
+          assert.equal((await putDataset(datasetToken, owner, [], '996', false)).status, 200)
+          assert.equal(datasetMetadataReads, 0)
+          assert.equal(await MetaDataset.countDocuments({ workspaceId, datasetId: '996' }), 1)
           assert.equal(
             (await putDataset(datasetToken, owner, [String(foreignCampaign._id)])).status,
             404,

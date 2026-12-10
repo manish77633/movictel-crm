@@ -2,7 +2,6 @@ import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { transaction } from './database.js'
 import { metaAccess, metaSettings, requireMeta } from './facebook-oauth.js'
-import { graph } from './graph.js'
 import { visibleMetaConnection } from './meta-management.js'
 import {
   conversionEventName,
@@ -170,13 +169,9 @@ conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
     })
     .strict()
     .parse(req.body)
-  if (change.accessToken) {
-    const dataset = z
-      .object({ id: providerId })
-      .safeParse(await graph(datasetId, change.accessToken, { fields: 'id' }))
-    if (!dataset.success || dataset.data.id !== datasetId)
-      return failure(400, 'The access token could not be verified for this dataset.')
-  }
+  // CAPI upload tokens can be authorized to POST events without permission to
+  // read dataset metadata. Verify the token through the actual /events upload
+  // response instead of requiring GET /{datasetId}?fields=id here.
   const campaignIds = [...new Set(change.campaignIds)]
   const { workspaceId, connectionId } = scope
   await transaction(async (session) => {
