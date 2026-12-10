@@ -514,7 +514,21 @@ test(
           const healthPath = '/meta/connections/' + connectionId + '/conversion-health'
           assert.equal((await request(healthPath, clientB)).status, 404)
           assert.equal((await request(healthPath, assigned)).status, 403)
-          assert.equal((await request(healthPath, clientA)).status, 200)
+          const healthResponse = await request(healthPath, clientA)
+          assert.equal(healthResponse.status, 200)
+          const health = await healthResponse.json()
+          assert.ok(health.counts.skipped > 0)
+          assert.ok(
+            health.recentSkipped.some(
+              (event: { stage: string; errorClass: string }) =>
+                event.stage === 'Contacted' && event.errorClass === 'consent_not_granted',
+            ),
+          )
+          assert.ok(
+            health.recentSkipped.every(
+              (event: { errorClass: string }) => event.errorClass !== 'no_dataset',
+            ),
+          )
           assert.equal((await request(healthPath, owner)).status, 404)
           assert.equal((await request('/meta/conversion-events/counts', clientA)).status, 403)
           const foreignCounts = await (

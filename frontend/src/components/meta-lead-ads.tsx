@@ -150,6 +150,8 @@ export function MetaLeadAds({
   const [removePage, setRemovePage] = useState<Page | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [savedDataset, setSavedDataset] = useState<{ connection: string; id: string }>()
+  const [datasetError, setDatasetError] = useState<{ connection: string; message: string }>()
   const [syncMessage, setSyncMessage] = useState('')
   const [creatingCampaign, setCreatingCampaign] = useState(false)
   const connectionRows = connections.data?.configured ? connections.data.rows : undefined
@@ -189,16 +191,20 @@ export function MetaLeadAds({
   const health = useApi<{
     counts: Record<string, number>
     recent: { _id: string; stage: string; errorClass?: string }[]
+    recentSkipped?: { _id: string; stage: string; errorClass?: string }[]
   }>(scope, root + '/conversion-health', enabled)
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(
+    action: () => Promise<unknown>,
+    reportError: (message: string) => void = setError,
+  ) {
     setBusy(true)
     setError('')
     try {
       await action()
       await cache.invalidateQueries({ queryKey: ['workspace', scope] })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The Meta action failed.')
+      reportError(err instanceof Error ? err.message : 'The Meta action failed.')
     } finally {
       setBusy(false)
     }
@@ -223,16 +229,23 @@ export function MetaLeadAds({
 
   function saveDataset(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const fields = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const fields = new FormData(form)
     const datasetId = String(fields.get('datasetId'))
     const configured = datasets.data?.find((row) => row.datasetId === datasetId)
-    event.currentTarget.reset()
-    void run(() =>
-      api(root + '/datasets/' + encodeURIComponent(datasetId), scope, 'PUT', {
-        accessToken: fields.get('token'),
-        campaignIds: configured?.campaignIds ?? [],
-        connectionDefault: configured?.connectionDefault ?? true,
-      }),
+    setSavedDataset(undefined)
+    setDatasetError(undefined)
+    void run(
+      async () => {
+        await api(root + '/datasets/' + encodeURIComponent(datasetId), scope, 'PUT', {
+          accessToken: fields.get('token'),
+          campaignIds: configured?.campaignIds ?? [],
+          connectionDefault: configured?.connectionDefault ?? true,
+        })
+        form.reset()
+        setSavedDataset({ connection: root, id: datasetId })
+      },
+      (message) => setDatasetError({ connection: root, message }),
     )
   }
 
@@ -730,11 +743,12 @@ export function MetaLeadAds({
                 Enter an Events Manager or system user token for this dataset. Upload events within
                 seven days of the recorded stage change.
               </p>
-              <form className="form meta-dataset-form" onSubmit={saveDataset}>
+              <form key={root} className="form meta-dataset-form" onSubmit={saveDataset}>
                 <label>
                   Dataset ID{' '}
                   <input
                     name="datasetId"
+                    disabled={busy}
                     list={datasetOptions}
                     required
                     inputMode="numeric"
@@ -748,12 +762,19 @@ export function MetaLeadAds({
                 </datalist>
                 <label>
                   Dataset access token{' '}
-                  <input type="password" name="token" required autoComplete="off" />
+                  <input type="password" name="token" required autoComplete="off" disabled={busy} />
                 </label>
                 <Button size="compact" type="submit" className="button primary" disabled={busy}>
                   Save dataset token
                 </Button>
               </form>
+              {datasetError?.connection === root && <p role="alert">{datasetError.message}</p>}
+              {savedDataset?.connection === root &&
+                datasets.data?.some(
+                  (dataset) => dataset.datasetId === savedDataset.id && dataset.hasToken,
+                ) && <p role="status">Token saved for dataset {savedDataset.id}.</p>}
+              {datasets.isPending && <p role="status">Loading conversion datasets…</p>}
+              {datasets.isError && <p role="alert">{datasets.error.message}</p>}
               <ul className="row-list">
                 {datasets.data?.map((dataset) => (
                   <li key={dataset.datasetId}>
@@ -847,6 +868,19 @@ export function MetaLeadAds({
                     </li>
                   ))}
                 </ul>
+                {!!health.data.recentSkipped?.length && (
+                  <>
+                    <h4>Recently skipped conversions</h4>
+                    <ul className="row-list">
+                      {health.data.recentSkipped.map((item) => (
+                        <li key={item._id}>
+                          {item.stage} ·{' '}
+                          {item.errorClass?.replaceAll('_', ' ') ?? 'Reason unavailable'}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               </>
             )}
             <h3>Failed lead intake</h3>

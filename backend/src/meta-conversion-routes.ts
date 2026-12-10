@@ -226,7 +226,7 @@ conversionManagement.get('/connections/:connectionId/conversion-health', async (
     type: conversionType,
   }
   const pending = { ...scope, status: 'pending' }
-  const [queued, sent, failed, skipped, parked, recent] = await Promise.all([
+  const [queued, sent, failed, skipped, parked, recent, recentSkipped] = await Promise.all([
     LeadEvent.countDocuments({ ...pending, errorClass: { $ne: 'token_expired' } }),
     LeadEvent.countDocuments({ ...scope, status: 'sent' }),
     LeadEvent.countDocuments({ ...scope, status: 'failed' }),
@@ -240,8 +240,13 @@ conversionManagement.get('/connections/:connectionId/conversion-health', async (
       .sort('-updatedAt -_id')
       .limit(30)
       .lean(),
+    LeadEvent.find({ ...scope, status: 'skipped' })
+      .select('errorClass stage')
+      .sort('-updatedAt -_id')
+      .limit(30)
+      .lean(),
   ])
-  res.json({ counts: { pending: queued, sent, failed, skipped, parked }, recent })
+  res.json({ counts: { pending: queued, sent, failed, skipped, parked }, recent, recentSkipped })
 })
 
 conversionManagement.get('/conversion-events/counts', async (req, res) => {
