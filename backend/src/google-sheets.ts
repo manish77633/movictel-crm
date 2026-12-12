@@ -89,6 +89,24 @@ export function sheetAnswerFields(fields: unknown[]) {
   })
 }
 
+export function normalizeSheetPlatform(value: unknown) {
+  const platform = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (platform === 'fb' || platform === 'facebook') return 'Facebook'
+  if (platform === 'ig' || platform === 'instagram') return 'Instagram'
+}
+
+export function sheetLeadPlatform(fields?: unknown[]) {
+  const platform = fields?.find(
+    (field): field is { label: string; value?: unknown } =>
+      !!field &&
+      typeof field === 'object' &&
+      'label' in field &&
+      typeof field.label === 'string' &&
+      field.label.trim().toLowerCase() === 'platform',
+  )
+  return normalizeSheetPlatform(platform?.value)
+}
+
 function dateOrder(locale?: string) {
   if (!locale) return undefined
   try {

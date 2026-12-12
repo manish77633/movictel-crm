@@ -8,6 +8,7 @@ export type Lead = {
   email?: string
   company?: string
   source: string
+  sourcePlatform?: 'Facebook' | 'Instagram'
   campaign?: string
   campaignSheetId?: string
   campaignSheetName?: string

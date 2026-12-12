@@ -13,7 +13,7 @@ import {
   type Message,
   type Template,
 } from '../lib/demo'
-import { Avatar, Status, shortDate } from './dashboard'
+import { Avatar, LeadSource, Status, shortDate } from './dashboard'
 import { ActionForm, Dialog, Empty } from './crm-forms'
 import { GoogleSheets } from './google-sheets'
 import { useQueryClient } from '@tanstack/react-query'
@@ -760,7 +760,8 @@ export function Inbox({
                 <>
                   <Status value={current.lead.status} />
                   <p>
-                    {current.lead.source} {current.lead.campaign}
+                    <LeadSource lead={current.lead} />{' '}
+                    {current.lead.campaignSheetName || current.lead.campaign}
                   </p>
                   {current.lead.email && <p>{current.lead.email}</p>}
                   {(demo

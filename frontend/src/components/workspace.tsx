@@ -61,6 +61,7 @@ import {
   Avatar,
   ContactLinks,
   Dashboard,
+  LeadSource,
   LeadTable,
   LeadTimestamp,
   Source,
@@ -517,15 +518,6 @@ function WorkspaceContent() {
     Boolean(canUseTeam && workspace?.teamMember && view === 'Settings'),
   )
   const row = demo ? data.leads.find((lead) => lead._id === selectedLead) : detailsQuery.data?.row
-  const importedPlatform = row?.sheetFields
-    ?.find(({ label }) => label.trim().toLowerCase() === 'platform')
-    ?.value.trim().toLowerCase()
-  const leadSource =
-    row?.source === 'Google Sheets' && (importedPlatform === 'fb' || importedPlatform === 'facebook')
-      ? 'Facebook'
-      : row?.source === 'Google Sheets' && (importedPlatform === 'ig' || importedPlatform === 'instagram')
-        ? 'Instagram'
-        : row?.source
   const leadWhatsApp = row?.sheetFields?.find(({ label }) =>
     /^whatsapp(?:[\s_-]*number)?$/i.test(label.trim()),
   )?.value
@@ -2053,7 +2045,7 @@ function WorkspaceContent() {
                   <div>
                     <dt>Source</dt>
                     <dd>
-                      <Source name={leadSource || row.source} />
+                      <LeadSource lead={row} />
                     </dd>
                   </div>
                   {(row.campaignSheetName || row.campaign) && (

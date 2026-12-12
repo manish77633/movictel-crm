@@ -40,6 +40,7 @@ import { parseSheetRows, sheetAnswerFields } from './google-sheets.js'
 import { leadDigestContent } from './lead-digest-email.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { batchProgress } from './runtime.js'
+import { leadResponse } from './lead-response.js'
 
 test('advances the client lead queue only after the whole current batch is updated', () => {
   const rows = Array.from({ length: 42 }, (_, index) => ({
@@ -80,6 +81,22 @@ test('keeps Sheet form answers and hides Meta export metadata from clients', () 
     ]),
     [platform, fullName, whatsapp, answer, hindiAnswer],
   )
+})
+
+test('identifies the lead platform from an existing Sheet row without exposing raw fields in lists', () => {
+  const row = {
+    _id: '123',
+    source: 'Google Sheets',
+    sheetFields: [{ label: ' Platform ', value: ' FB ' }],
+  }
+  for (const role of ['owner', 'client'] as const) {
+    assert.deepEqual(leadResponse({ role }, row, undefined, false), {
+      _id: '123',
+      source: 'Google Sheets',
+      sourcePlatform: 'Facebook',
+      ...(role === 'client' && { campaign: undefined }),
+    })
+  }
 })
 
 test('reads the calendar date shown on the lead row using the sheet locale', () => {

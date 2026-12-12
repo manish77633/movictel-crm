@@ -113,6 +113,9 @@ export function Source({ name }: { name: string }) {
     </span>
   )
 }
+export function LeadSource({ lead }: { lead: Lead }) {
+  return <Source name={lead.sourcePlatform || lead.source} />
+}
 const sourceBrands: Record<string, { icon: typeof SiFacebook; color: string } | undefined> = {
   Facebook: { icon: SiFacebook, color: '#0866ff' },
   Instagram: { icon: SiInstagram, color: '#c13584' },
@@ -256,7 +259,7 @@ export function LeadTable({
                   <div>
                     <dt>Source</dt>
                     <dd>
-                      <Source name={row.source} />
+                      <LeadSource lead={row} />
                     </dd>
                   </div>
                   <div>
@@ -380,7 +383,7 @@ export function LeadTable({
                   </td>
                 )}
                 <td>
-                  <Source name={row.source} />
+                  <LeadSource lead={row} />
                 </td>
                 <td>{row.campaignSheetName || row.campaign || '—'}</td>
                 {assignees && (

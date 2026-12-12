@@ -41,6 +41,7 @@ import { queueConversion, sheetFeedbackCampaign } from './meta-conversions.js'
 import { conversionTimeline } from './meta-conversion-routes.js'
 import { frontend, production } from './config.js'
 import { leadResponse } from './lead-response.js'
+import { normalizeSheetPlatform, sheetLeadPlatform } from './google-sheets.js'
 
 export const crm = Router()
 const leadInput = lead.partial()
@@ -111,7 +112,6 @@ crm.get('/leads', async (req, res) => {
         : '-createdAt -_id'
   const [rows, total] = await Promise.all([
     Lead.find(filter)
-      .select('-sheetFields')
       .sort(sort)
       .skip((query.page - 1) * query.limit)
       .limit(query.limit)
@@ -119,7 +119,7 @@ crm.get('/leads', async (req, res) => {
     Lead.countDocuments(filter),
   ])
   res.json({
-    rows: rows.map((row) => leadResponse(req, row, progress?.lockedIds)),
+    rows: rows.map((row) => leadResponse(req, row, progress?.lockedIds, false)),
     total,
     progress: progress?.counts,
   })
@@ -130,7 +130,7 @@ crm.get('/leads/export', async (req, res) => {
     ...filteredLeads(req, leadsFilter.parse(req.query)),
     ...(progress && { _id: { $nin: [...progress.lockedIds] } }),
   })
-    .select('name phone email company source campaign campaignSheetName status')
+    .select('name phone email company source campaign campaignSheetName status sheetFields')
     .sort('-createdAt')
     .limit(10_000)
     .lean()
@@ -159,7 +159,7 @@ crm.get('/leads/export', async (req, res) => {
             row.phone,
             row.email,
             row.company,
-            row.source,
+            (row.source === 'Google Sheets' && sheetLeadPlatform(row.sheetFields)) || row.source,
             row.campaignSheetName ||
               (req.role === 'client' && row.source === 'Google Sheets' ? undefined : row.campaign),
             row.status,
@@ -471,7 +471,40 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
       {
         $facet: {
           stages: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
-          sources: [{ $group: { _id: '$source', count: { $sum: 1 } } }],
+          sources: [
+            {
+              $group: {
+                _id: {
+                  source: '$source',
+                  platform: {
+                    $cond: [
+                      { $eq: ['$source', sheetSource] },
+                      {
+                        $reduce: {
+                          input: { $ifNull: ['$sheetFields', []] },
+                          initialValue: null,
+                          in: {
+                            $cond: [
+                              {
+                                $eq: [
+                                  { $toLower: { $trim: { input: '$$this.label' } } },
+                                  'platform',
+                                ],
+                              },
+                              '$$this.value',
+                              '$$value',
+                            ],
+                          },
+                        },
+                      },
+                      null,
+                    ],
+                  },
+                },
+                count: { $sum: 1 },
+              },
+            },
+          ],
           campaigns: [
             {
               $group: {
@@ -501,7 +534,7 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
         },
       },
     ]),
-    Lead.find(filter).select('-sheetFields').sort('-createdAt').limit(8).lean(),
+    Lead.find(filter).sort('-createdAt').limit(8).lean(),
     Lead.aggregate([
       { $match: filter },
       {
@@ -545,10 +578,16 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
     },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ])
+  const sourceCounts = new Map<string | null, number>()
+  for (const { _id, count } of report[0]?.sources ?? []) {
+    const name = normalizeSheetPlatform(_id.platform) || _id.source || null
+    sourceCounts.set(name, (sourceCounts.get(name) ?? 0) + count)
+  }
   res.json({
     ...report[0],
+    sources: [...sourceCounts].map(([_id, count]) => ({ _id, count })),
     ...(req.role === 'client' && { forms: [] }),
-    recent: recent.map((row) => leadResponse(req, row, progress?.lockedIds)),
+    recent: recent.map((row) => leadResponse(req, row, progress?.lockedIds, false)),
     messages,
     dates,
   })

@@ -11,7 +11,7 @@ import {
 } from '@dnd-kit/core'
 import { GripVertical } from 'lucide-react'
 import { type Lead, type Stage, stages } from '../lib/demo'
-import { Avatar, LeadRowHeading, LeadTimestamp, Source, Status } from './dashboard'
+import { Avatar, LeadRowHeading, LeadSource, LeadTimestamp, Status } from './dashboard'
 function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Stage) => void }) {
   const changeStage = row.locked ? undefined : move
   const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({
@@ -52,7 +52,7 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
         </button>
       )}
       <p>{row.campaignSheetName || row.campaign || row.phone || 'Manual lead'}</p>
-      <Source name={row.source} />
+      <LeadSource lead={row} />
       <LeadTimestamp lead={row} />
       {changeStage && (
         <select

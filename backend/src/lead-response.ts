@@ -1,5 +1,5 @@
 import type { Request } from 'express'
-import { sheetAnswerFields } from './google-sheets.js'
+import { sheetAnswerFields, sheetLeadPlatform } from './google-sheets.js'
 
 const clientLeadKeys = new Set([
   '_id',
@@ -26,7 +26,7 @@ const clientLeadKeys = new Set([
 ])
 
 export function leadResponse(
-  req: Request,
+  req: Pick<Request, 'role'>,
   row: {
     _id?: unknown
     source?: string | null
@@ -36,14 +36,19 @@ export function leadResponse(
     sheetFields?: unknown[]
   },
   lockedIds?: Set<string>,
+  includeSheetFields = true,
 ): object {
-  if (req.role !== 'client') return row
+  const { sheetFields, ...lead } = row
+  const sourcePlatform = row.source === 'Google Sheets' ? sheetLeadPlatform(sheetFields) : undefined
+  if (req.role !== 'client')
+    return { ...lead, sourcePlatform, ...(includeSheetFields && sheetFields && { sheetFields }) }
   if (lockedIds?.has(String(row._id)))
     return {
       _id: row._id,
       name: 'Locked lead',
       status: 'New',
       source: row.source,
+      sourcePlatform,
       campaignSheetId: row.campaignSheetId,
       campaignSheetName: row.campaignSheetName,
       createdAt: row.createdAt,
@@ -51,9 +56,10 @@ export function leadResponse(
     }
   return {
     ...Object.fromEntries(Object.entries(row).filter(([key]) => clientLeadKeys.has(key))),
+    sourcePlatform,
     ...(row.source === 'Google Sheets' && { campaign: undefined }),
-    ...(row.source === 'Google Sheets' && row.sheetFields && {
-      sheetFields: sheetAnswerFields(row.sheetFields),
+    ...(includeSheetFields && row.source === 'Google Sheets' && sheetFields && {
+      sheetFields: sheetAnswerFields(sheetFields),
     }),
   }
 }
