@@ -37,7 +37,7 @@ import { email, followUp, id, lead, line, password, role, statuses } from './val
 import { digest, passwordHash, randomToken } from './security.js'
 import { isSheetAdmin, selectedTabs, sheetAdminEmails } from './sheet-sources.js'
 import { sendEmail } from './auth.js'
-import { queueConversion } from './meta-conversions.js'
+import { queueConversion, sheetFeedbackCampaign } from './meta-conversions.js'
 import { conversionTimeline } from './meta-conversion-routes.js'
 import { frontend, production } from './config.js'
 import { leadResponse } from './lead-response.js'
@@ -200,12 +200,15 @@ crm.get('/leads/:id', async (req, res) => {
   const leadId = id.parse(req.params.id)
   const row = await visibleLead(req, leadId)
   const scope = { workspaceId: req.workspaceId, leadId }
-  const [notes, activities, followUps, conversation, conversions] = await Promise.all([
+  const [notes, activities, followUps, conversation, conversions, sheet] = await Promise.all([
     Note.find(scope).sort('-createdAt').limit(100),
     Activity.find(scope).sort('-createdAt').limit(100),
     FollowUp.find(scope).sort('dueAt').limit(100),
     Conversation.findOne(scope),
     conversionTimeline(req, leadId, row.assignedTo),
+    row.source === 'Google Sheets' && row.campaignSheetId
+      ? sheetFeedbackCampaign(req.workspaceId, row.campaignSheetId)
+      : undefined,
   ])
   const timeline = [...activities, ...conversions]
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
@@ -216,6 +219,9 @@ crm.get('/leads/:id', async (req, res) => {
     activities: timeline,
     followUps,
     conversation,
+    ...(sheet?.feedbackDatasetRecordId && sheet.feedbackAuthorizedAt && {
+      campaignFeedbackAuthorized: true,
+    }),
   })
 })
 async function changeLead(

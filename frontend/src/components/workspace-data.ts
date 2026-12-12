@@ -39,6 +39,7 @@ export type Member = {
 }
 export type LeadDetails = {
   row: Lead
+  campaignFeedbackAuthorized?: boolean
   notes: Note[]
   activities: Activity[]
   followUps: Task[]

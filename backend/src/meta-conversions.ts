@@ -29,7 +29,7 @@ export function sheetFeedbackDatasetScope(workspaceId: string) {
   return { workspaceId, connectionId: 'google-sheets' }
 }
 
-function sheetFeedbackCampaign(workspaceId: string, campaignId: string) {
+export function sheetFeedbackCampaign(workspaceId: string, campaignId: string) {
   return SheetConnection.findOne({ workspaceId, _id: campaignId, kind: { $ne: 'meta' } }).select(
     'feedbackDatasetRecordId feedbackAuthorizedAt',
   )

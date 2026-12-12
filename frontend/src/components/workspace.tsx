@@ -2215,7 +2215,8 @@ function WorkspaceContent() {
                 await change('/leads/' + row._id, 'PATCH', {
                   ...details,
                   ...(input.phone !== (row.phone || '') && { phone }),
-                  ...(input.sheetFeedbackConsent && {
+                  ...(input.sheetFeedbackConsent &&
+                    input.sheetFeedbackConsent !== (row.sheetFeedbackConsent || 'unknown') && {
                     sheetFeedbackConsent: input.sheetFeedbackConsent,
                   }),
                 })
@@ -2228,9 +2229,14 @@ function WorkspaceContent() {
                   Meta feedback consent
                   <select
                     name="sheetFeedbackConsent"
-                    defaultValue={row.sheetFeedbackConsent || 'unknown'}
+                    defaultValue={
+                      row.consent === 'opted_out' ? 'opted_out' : row.sheetFeedbackConsent || 'unknown'
+                    }
+                    disabled={row.consent === 'opted_out'}
                   >
-                    <option value="unknown">Unknown</option>
+                    <option value="unknown">
+                      {detailsQuery.data?.campaignFeedbackAuthorized ? 'Granted by campaign' : 'Unknown'}
+                    </option>
                     <option value="granted">Granted</option>
                     <option value="opted_out">Opted out</option>
                   </select>

@@ -445,6 +445,9 @@ test(
             200,
           )
           assert.equal((await (await request(second)).json()).campaignFeedbackAuthorized, true)
+          const inherited = await (await request('/leads/' + b.id)).json()
+          assert.equal(inherited.campaignFeedbackAuthorized, true)
+          assert.equal(inherited.row.sheetFeedbackConsent, undefined)
           const optedOut = await sheetLead(String(campaign2._id))
           assert.equal(
             (await request('/leads/' + optedOut.id, owner, 'PATCH', {
