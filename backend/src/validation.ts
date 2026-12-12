@@ -30,6 +30,7 @@ export const lead = z.object({
   campaign: line.or(z.literal('')).optional(),
   tags: z.array(line).max(30).optional(),
   status: z.enum(statuses).optional(),
+  sheetFeedbackConsent: z.enum(['unknown', 'granted', 'opted_out']).optional(),
   consent: z.enum(['unknown', 'granted', 'opted_out']).optional(),
 })
 export const followUp = z.object({

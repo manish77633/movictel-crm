@@ -1,6 +1,6 @@
 'use client'
 import { useState } from 'react'
-import Image from 'next/image'
+import { GoogleSheetsIcon } from './google-sheets-icon'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftRight,
@@ -398,9 +398,93 @@ export function SyncFeedback({ feedback }: { feedback?: { message: string; warni
   )
 }
 
+function SheetMetaFeedback({
+  scope,
+  row,
+  close,
+}: {
+  scope: string
+  row: SheetConnection
+  close: () => void
+}) {
+  const endpoint = path + '/' + row._id + '/meta-feedback'
+  const settings = useApi<{
+    datasetId?: string
+    tokenExpired: boolean
+    datasets: string[]
+  }>(scope, endpoint)
+  return (
+    <Dialog title={'Meta feedback · ' + row.campaignName} onClose={close}>
+      {settings.isPending && <p>Loading dataset settings…</p>}
+      {settings.error && (
+        <p className="error" role="alert">
+          {settings.error.message}
+        </p>
+      )}
+      {settings.data && (
+        <>
+          <p>
+            Send Interested and Converted stage changes for Sheet leads with an original Meta Lead
+            ID and recorded feedback consent.
+          </p>
+          {settings.data.tokenExpired && (
+            <p className="error">Replace the expired dataset token.</p>
+          )}
+          <ActionForm
+            label="Save dataset"
+            onSave={async ({ datasetId, accessToken }) => {
+              await api(endpoint, scope, 'PUT', { datasetId, ...(accessToken && { accessToken }) })
+              await settings.refetch()
+              close()
+            }}
+          >
+            <label>
+              Dataset ID
+              <input
+                name="datasetId"
+                required
+                pattern="[0-9]{1,32}"
+                list="sheet-meta-datasets"
+                defaultValue={settings.data.datasetId}
+              />
+              <datalist id="sheet-meta-datasets">
+                {settings.data.datasets.map((id) => (
+                  <option key={id} value={id} />
+                ))}
+              </datalist>
+            </label>
+            <label>
+              Conversions API token (required for a new dataset or token replacement)
+              <input
+                name="accessToken"
+                type="password"
+                maxLength={4096}
+                autoComplete="new-password"
+              />
+            </label>
+          </ActionForm>
+          {settings.data.datasetId && (
+            <ActionForm
+              label="Disconnect dataset"
+              onSave={async () => {
+                await api(endpoint, scope, 'DELETE')
+                await settings.refetch()
+                close()
+              }}
+            >
+              <p>Disconnecting stops feedback for this campaign.</p>
+            </ActionForm>
+          )}
+        </>
+      )}
+    </Dialog>
+  )
+}
+
 export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () => Promise<void> }) {
   const query = useApi<SheetSettings>(scope, path)
   const [adding, setAdding] = useState(false)
+  const [feedbackSheet, setFeedbackSheet] = useState<SheetConnection>()
   const [replacing, setReplacing] = useState<SheetConnection>()
   const [duplicating, setDuplicating] = useState<SheetConnection>()
   const [savingDuplicate, setSavingDuplicate] = useState(false)
@@ -469,7 +553,7 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
       <div className="campaign-panel-header">
         <div className="integration-heading">
           <span className="integration-icon">
-            <Image src="/google-sheets-mark.png" alt="" width={27} height={27} unoptimized />
+            <GoogleSheetsIcon size={27} />
           </span>
           <div>
             <h2>Campaign sheets</h2>
@@ -487,6 +571,13 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
           </button>
         )}
       </div>
+      {feedbackSheet && (
+        <SheetMetaFeedback
+          scope={scope}
+          row={feedbackSheet}
+          close={() => setFeedbackSheet(undefined)}
+        />
+      )}
       {query.isPending && <p>Checking connections�</p>}
       {query.error && (
         <p className="error" role="alert">
@@ -545,6 +636,9 @@ export function GoogleSheets({ scope, refresh }: { scope: string; refresh: () =>
                 {row.error && <small className="error">{row.error}</small>}
               </div>
               <div className="toolbar">
+                <button className="button" type="button" onClick={() => setFeedbackSheet(row)}>
+                  Meta feedback
+                </button>
                 {row.url && (
                   <>
                     <button

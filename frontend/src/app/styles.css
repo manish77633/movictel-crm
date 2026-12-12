@@ -3431,10 +3431,6 @@ dialog[open] {
   color: inherit;
 }
 
-.lead-source-tabs .button.primary .source svg {
-  filter: brightness(0) invert(1);
-}
-
 .meta-connection-status {
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--line);

@@ -926,7 +926,7 @@
   .headerActions {
     margin-left: auto;
   }
-  .headerActions > a:first-child {
+  .headerActions > a:is([href="/account"], [href="/workspace"]) {
     display: none;
   }
   .menu {

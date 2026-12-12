@@ -47,14 +47,24 @@ const schema = z.object({
   META_FRONTEND_REDIRECT_URL: url,
 })
 
-export function readMetaConfig(input: Record<string, string | undefined>) {
+const feedbackSchema = schema.pick({
+  META_GRAPH_VERSION: true,
+  TOKEN_ENCRYPTION_KEY: true,
+  TOKEN_ENCRYPTION_KEY_VERSION: true,
+  TOKEN_ENCRYPTION_PREVIOUS_KEYS: true,
+})
+
+function readConfig<T extends typeof schema | typeof feedbackSchema>(
+  configSchema: T,
+  input: Record<string, string | undefined>,
+) {
   const values = Object.fromEntries(
-    Object.keys(schema.shape).map((name) => {
+    Object.keys(configSchema.shape).map((name) => {
       const value = input[name]
       return [name, value?.trim() ? value : undefined]
     }),
   )
-  const parsed = schema.safeParse(values)
+  const parsed = configSchema.safeParse(values) as z.ZodSafeParseResult<z.output<T>>
   if (!parsed.success) {
     return {
       configured: false as const,
@@ -74,4 +84,9 @@ export function readMetaConfig(input: Record<string, string | undefined>) {
   return { configured: true as const, settings, tokenCipher }
 }
 
+export function readMetaConfig(input: Record<string, string | undefined>) {
+  return readConfig(schema, input)
+}
+
 export const metaConfig = readMetaConfig(env)
+export const sheetFeedbackConfig = readConfig(feedbackSchema, env)

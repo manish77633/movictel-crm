@@ -4,6 +4,7 @@ import { createSmtpTransport } from './smtp.js'
 import { canAccessCampaignTab } from './campaign-access.js'
 import { env, frontend } from './config.js'
 import { leadDigestContent } from './lead-digest-email.js'
+import { clientLeadProgress } from './runtime.js'
 import {
   Lead,
   LeadDigest,
@@ -180,6 +181,13 @@ async function sendPending(onError: (message: string) => void) {
         workspaceId,
         _id: { $in: leads.map((lead) => lead.campaignSheetId) },
       }).lean()
+      const progress = await clientLeadProgress({
+        workspaceId,
+        role: 'client',
+        clientTeamOwnerId: String(owner._id),
+        campaignSheetIds: owner.campaignSheetIds,
+        campaignTabs: owner.campaignTabs,
+      })
       const byId = new Map(connections.map((row) => [String(row._id), row]))
       const content = leadDigestContent(
         workspaceId,
@@ -189,7 +197,7 @@ async function sendPending(onError: (message: string) => void) {
           const tabs = sheet?.tabSelections as { sheetId: number; title: string }[] | undefined
           return {
             id: String(lead._id),
-            name: lead.name || 'Lead',
+            name: progress?.lockedIds.has(String(lead._id)) ? 'Locked lead' : lead.name || 'Lead',
             campaign: sheet?.campaignName || lead.campaignSheetName || 'Google Sheets',
             tab:
               tabs?.find((tab) => tab.sheetId === lead.sourceTabId)?.title || sheet?.tabName || '',

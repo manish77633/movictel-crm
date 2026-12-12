@@ -1,6 +1,6 @@
 import type { Model, UpdateQuery } from 'mongoose'
 import { connectDatabase, disconnectDatabase } from './database.js'
-import { metaSettings } from './facebook-oauth.js'
+import { sheetFeedbackConfig } from './meta-config.js'
 import { log } from './logging.js'
 import { FacebookPage, Integration, MetaConnection, MetaDataset, MetaPage } from './models.js'
 
@@ -10,7 +10,8 @@ if (args.length > 1 || (args.length === 1 && !['--apply', '--dry-run'].includes(
   process.exitCode = 1
 } else {
   try {
-    const { settings, tokenCipher } = metaSettings()
+    if (!sheetFeedbackConfig.configured) throw new Error('Meta token encryption is not configured.')
+    const { settings, tokenCipher } = sheetFeedbackConfig
     const activePrefix = 'v1.' + settings.TOKEN_ENCRYPTION_KEY_VERSION + '.'
     const apply = args[0] === '--apply'
     const counts = { current: 0, eligible: 0, rotated: 0, failed: 0, changedConcurrently: 0 }

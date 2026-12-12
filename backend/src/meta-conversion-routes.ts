@@ -9,6 +9,7 @@ import {
   conversionStage,
   conversionType,
   stageMappings,
+  sheetConversionType,
 } from './meta-conversions.js'
 import {
   Lead,
@@ -305,10 +306,10 @@ export async function conversionTimeline(req: Request, leadId: string, assignedT
   const events = await LeadEvent.find({
     workspaceId: req.workspaceId,
     leadId,
-    type: conversionType,
+    type: { $in: [conversionType, sheetConversionType] },
     ...(req.role === 'client' && { clientId: { $in: [null, req.clientTeamOwnerId] } }),
   })
-    .select('stage status errorClass occurredAt')
+    .select('type stage status errorClass occurredAt')
     .sort('-occurredAt -_id')
     .limit(100)
     .lean()
@@ -317,7 +318,12 @@ export async function conversionTimeline(req: Request, leadId: string, assignedT
     workspaceId: req.workspaceId,
     leadId,
     kind: 'meta.conversion',
-    detail: ['Meta CRM event', event.stage, event.status, event.errorClass?.replaceAll('_', ' ')]
+    detail: [
+      event.type === sheetConversionType ? 'Sheet feedback to Meta' : 'Meta CRM event',
+      event.stage,
+      event.status,
+      event.errorClass?.replaceAll('_', ' '),
+    ]
       .filter(Boolean)
       .join(' · '),
     createdAt: event.occurredAt ?? event.createdAt,

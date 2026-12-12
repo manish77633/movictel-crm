@@ -8,7 +8,7 @@ import { campaignTabRules } from './campaign-access.js'
 import { setTimeout } from 'node:timers/promises'
 import { z } from 'zod'
 import { env } from './config.js'
-import { FollowUp, Lead, Member, SheetConnection, User } from './models.js'
+import { FollowUp, Lead, LeadEvent, Member, MetaDataset, SheetConnection, User } from './models.js'
 import { failure, manager, publish } from './runtime.js'
 import {
   listSheetTabs,
@@ -18,7 +18,10 @@ import {
   sheetLeadTimestamp,
   sheetTabUrl,
 } from './google-sheets.js'
-import { id } from './validation.js'
+import { graph } from './graph.js'
+import { sheetFeedbackConfig } from './meta-config.js'
+import { sheetFeedbackDatasetScope, sheetConversionType } from './meta-conversions.js'
+import { providerId, id } from './validation.js'
 
 export const sheetSources = Router()
 export const sheetCampaigns = Router()
@@ -255,6 +258,106 @@ sheetSources.get('/', async (req, res) => {
     }),
   })
 })
+const feedbackPath = '/:id/meta-feedback'
+const feedbackInput = z
+  .object({
+    datasetId: providerId,
+    accessToken: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4096)
+      .regex(/^[A-Za-z0-9_-]+$/)
+      .optional(),
+  })
+  .strict()
+
+sheetSources.get(feedbackPath, async (req, res) => {
+  const workspaceId = req.workspaceId
+  const campaignId = id.parse(req.params.id)
+  const campaign = await SheetConnection.findOne({ workspaceId, _id: campaignId, ...sheetsOnly })
+  if (!campaign) return failure(404, 'Campaign sheet not found.')
+  const scope = sheetFeedbackDatasetScope(workspaceId)
+  const datasets = await MetaDataset.find(scope)
+    .select('datasetId tokenInvalidAt')
+    .sort('datasetId')
+  const active = datasets.find(
+    (dataset) => String(dataset._id) === campaign.feedbackDatasetRecordId,
+  )
+  res.json({
+    datasetId: active?.datasetId,
+    tokenExpired: Boolean(active?.tokenInvalidAt),
+    datasets: datasets.map(({ datasetId }) => datasetId),
+  })
+})
+
+sheetSources.put(feedbackPath, async (req, res) => {
+  if (!sheetFeedbackConfig.configured)
+    return failure(503, 'Meta feedback is not configured on the server.')
+  const { tokenCipher } = sheetFeedbackConfig
+  const workspaceId = req.workspaceId
+  const campaignId = id.parse(req.params.id)
+  const { datasetId, accessToken } = feedbackInput.parse(req.body)
+  if (accessToken) {
+    const verified = z
+      .object({ id: providerId })
+      .safeParse(await graph(datasetId, accessToken, { fields: 'id' }))
+    if (!verified.success || verified.data.id !== datasetId)
+      return failure(400, 'The access token could not be verified for this dataset.')
+  }
+  await transaction(async (session) => {
+    const campaign = { workspaceId, _id: campaignId, ...sheetsOnly }
+    if (!(await SheetConnection.exists(campaign).session(session)))
+      return failure(404, 'Campaign sheet not found.')
+    const scope = { ...sheetFeedbackDatasetScope(workspaceId), datasetId }
+    const dataset = accessToken
+      ? await MetaDataset.findOneAndUpdate(
+          scope,
+          {
+            encryptedAccessToken: tokenCipher.encrypt(accessToken),
+            tokenInvalidAt: null,
+          },
+          { new: true, upsert: true, session },
+        )
+      : await MetaDataset.findOne({
+          ...scope,
+          encryptedAccessToken: { $type: 'string' },
+          tokenInvalidAt: null,
+        }).session(session)
+    if (!dataset) return failure(400, 'Enter a valid Events Manager access token for this dataset.')
+    const feedbackDatasetRecordId = String(dataset._id)
+    await SheetConnection.updateOne(campaign, { feedbackDatasetRecordId }, { session })
+    if (accessToken)
+      await LeadEvent.updateMany(
+        {
+          workspaceId,
+          datasetRecordId: feedbackDatasetRecordId,
+          type: sheetConversionType,
+          status: 'pending',
+          errorClass: 'token_expired',
+        },
+        { $set: { nextAttemptAt: new Date() } },
+        { session },
+      )
+  })
+  publish(workspaceId)
+  res.json({ saved: true })
+})
+
+sheetSources.delete(feedbackPath, async (req, res) => {
+  const result = await SheetConnection.updateOne(
+    {
+      workspaceId: req.workspaceId,
+      _id: id.parse(req.params.id),
+      ...sheetsOnly,
+    },
+    { $unset: { feedbackDatasetRecordId: 1 } },
+  )
+  if (!result.matchedCount) return failure(404, 'Campaign sheet not found.')
+  publish(req.workspaceId)
+  res.json({ saved: true })
+})
+
 sheetSources.post('/tabs', async (req, res) => {
   const { url } = z.object({ url: z.string().trim().min(1).max(1000) }).parse(req.body)
   const { spreadsheetId, sheetId } = sheetLink(url)
@@ -288,6 +391,7 @@ sheetSources.post('/', async (req, res) => {
     return failure(409, 'This campaign already uses this tab.')
   const data = await readSheet(parsed.spreadsheetId, tab)
   const settings = { ...connection, tabName: tab.title }
+  const batchId = randomUUID()
   const row = importNow
     ? await transaction(async (session) => {
         const now = new Date()
@@ -303,7 +407,7 @@ sheetSources.post('/', async (req, res) => {
           ],
           { session },
         )
-        const counts = await writeSheetLeads(created, tab, data.leads, now, session)
+        const counts = await writeSheetLeads(created, tab, data.leads, now, session, batchId)
         if (counts.imported)
           await created.updateOne(changeSummary({ ...counts, skipped: data.skipped }, now), {
             session,
@@ -311,7 +415,10 @@ sheetSources.post('/', async (req, res) => {
         return created
       })
     : await SheetConnection.create(settings)
-  if (importNow) publish(req.workspaceId)
+  if (importNow) {
+    publish(req.workspaceId)
+    await releaseLeadDigests(batchId)
+  }
   res.status(201).json({ id: row.id })
 })
 
@@ -363,6 +470,7 @@ sheetSources.patch('/:id/tabs', async (req, res) => {
   }
   const removed = previous.filter((tab) => !selected.has(tab.sheetId)).map((tab) => tab.sheetId)
   const now = new Date()
+  const batchId = randomUUID()
   const totals = await transaction(async (session) => {
     const row = await SheetConnection.findOneAndUpdate(
       {
@@ -390,7 +498,7 @@ sheetSources.patch('/:id/tabs', async (req, res) => {
     }
     const result: ImportResult = { imported: 0, updated: 0, skipped: 0 }
     for (const { entry, leads, skipped } of added) {
-      const counts = await writeSheetLeads(row, entry, leads, now, session)
+      const counts = await writeSheetLeads(row, entry, leads, now, session, batchId)
       result.imported += counts.imported
       result.updated += counts.updated
       result.skipped += skipped
@@ -411,6 +519,7 @@ sheetSources.patch('/:id/tabs', async (req, res) => {
     return result
   })
   publish(req.workspaceId)
+  if (added.length) await releaseLeadDigests(batchId)
   res.json(importResponse(totals))
 })
 
@@ -433,6 +542,7 @@ sheetSources.patch('/:id', async (req, res) => {
   const data = await readSheet(spreadsheetId, tab)
   const now = new Date()
   const importGeneration = new mongoose.Types.ObjectId().toString()
+  const batchId = randomUUID()
   const result = await transaction(async (session) => {
     const row = await SheetConnection.findOneAndUpdate(
       {
@@ -454,7 +564,13 @@ sheetSources.patch('/:id', async (req, res) => {
           lastImported: data.leads.length,
           skipped: data.skipped,
         },
-        $unset: { error: 1, legacyIds: 1, leaseUntil: 1, tabSelections: 1 },
+        $unset: {
+          error: 1,
+          legacyIds: 1,
+          leaseUntil: 1,
+          tabSelections: 1,
+          feedbackDatasetRecordId: 1,
+        },
       },
       { new: true, session },
     )
@@ -464,13 +580,14 @@ sheetSources.patch('/:id', async (req, res) => {
     if (row.spreadsheetId !== current.spreadsheetId || row.sheetId !== current.sheetId)
       await removeTabGrants(req.workspaceId, campaignSheetId, session)
     const counts = {
-      ...(await writeSheetLeads(row, tab, data.leads, now, session)),
+      ...(await writeSheetLeads(row, tab, data.leads, now, session, batchId)),
       skipped: data.skipped,
     }
     if (counts.imported) await row.updateOne(changeSummary(counts, now), { session })
     return counts
   })
   publish(req.workspaceId)
+  await releaseLeadDigests(batchId)
   res.json(importResponse(result))
 })
 
@@ -581,6 +698,7 @@ export async function importSheet(
   visibleTabIds?: number[],
 ) {
   const now = new Date()
+  const alertBatchId = batchId ?? randomUUID()
   const leaseUntil = new Date(now.getTime() + 10 * 60_000)
   const row = await SheetConnection.findOneAndUpdate(
     {
@@ -618,7 +736,7 @@ export async function importSheet(
       const counts: ImportResult = { imported: 0, updated: 0, skipped: 0 }
       const visible: ImportResult = { imported: 0, updated: 0, skipped: 0 }
       for (const { entry, leads, skipped } of sheets) {
-        const result = await writeSheetLeads(row, entry, leads, now, session, batchId)
+        const result = await writeSheetLeads(row, entry, leads, now, session, alertBatchId)
         counts.imported += result.imported
         counts.updated += result.updated
         counts.skipped += skipped
@@ -647,6 +765,7 @@ export async function importSheet(
       return visible
     })
     publish(workspaceId)
+    if (!batchId) await releaseLeadDigests(alertBatchId)
     return totals
   } catch (error) {
     const known = error instanceof Error && 'status' in error
@@ -688,6 +807,7 @@ async function writeSheetLeads(
           update: {
             $set: {
               sheetFields: lead.sheetFields,
+              ...(/^\d{15,17}$/.test(lead.externalId) && { sheetMetaLeadId: lead.externalId }),
               leadReceivedOn: lead.leadReceivedOn ?? '',
               sheetReceivedTime: lead.sheetReceivedTime ?? '',
             },

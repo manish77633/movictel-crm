@@ -13,14 +13,15 @@ import { GripVertical } from 'lucide-react'
 import { type Lead, type Stage, stages } from '../lib/demo'
 import { Avatar, LeadRowHeading, LeadTimestamp, Source, Status } from './dashboard'
 function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Stage) => void }) {
+  const changeStage = row.locked ? undefined : move
   const { setNodeRef, attributes, listeners, transform, isDragging } = useDraggable({
     id: row._id,
-    disabled: !move,
+    disabled: !changeStage,
   })
   return (
     <article
       ref={setNodeRef}
-      className={'pipeline-card' + (move ? ' pipeline-card-movable' : '')}
+      className={'pipeline-card' + (changeStage ? ' pipeline-card-movable' : '')}
       style={
         transform
           ? {
@@ -39,7 +40,7 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
           {row.name}
         </button>
       </div>
-      {move && (
+      {changeStage && (
         <button
           className="icon-button drag"
           aria-label={'Drag ' + row.name}
@@ -53,11 +54,11 @@ function Card({ row, open, move }: { row: Lead; open: () => void; move?: (s: Sta
       <p>{row.campaignSheetName || row.campaign || row.phone || 'Manual lead'}</p>
       <Source name={row.source} />
       <LeadTimestamp lead={row} />
-      {move && (
+      {changeStage && (
         <select
           aria-label={'Stage for ' + row.name}
           value={row.status}
-          onChange={(e) => move(e.target.value as Stage)}
+          onChange={(e) => changeStage(e.target.value as Stage)}
         >
           {stages.map((stage) => (
             <option key={stage}>{stage}</option>

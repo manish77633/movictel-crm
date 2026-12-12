@@ -106,12 +106,15 @@ export const Lead = collection(
     assignedTo: String,
     status: String,
     tags: [String],
+    statusUpdatedAt: Date,
     answers: fields,
     consent: String,
     consentAt: Date,
     contactedAt: Date,
     archivedAt: Date,
     externalId: String,
+    sheetMetaLeadId: String,
+    sheetFeedbackConsent: { type: String, enum: ['unknown', 'granted', 'opted_out'] },
     metaLeadId: String,
     metaFormId: String,
     metaConnectionId: String,
@@ -190,6 +193,7 @@ export const SheetConnection = collection(
   {
     workspaceId: { type: String, required: true, index: true },
     kind: { type: String, enum: ['meta'] },
+    feedbackDatasetRecordId: String,
     spreadsheetId: {
       type: String,
       required(this: { kind?: string }) {

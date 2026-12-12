@@ -44,8 +44,13 @@ test(
       Workspace,
       models,
     } = await import('./models.js')
-    const { conversionType, hashConversionContact, processConversion, queueConversion } =
-      await import('./meta-conversions.js')
+    const {
+      conversionType,
+      hashConversionContact,
+      processConversion,
+      queueConversion,
+      sheetConversionType,
+    } = await import('./meta-conversions.js')
     const { importMetaLead } = await import('./meta-intake.js')
     const { accessToken } = await import('./runtime.js')
     const { metaConfig } = await import('./meta-config.js')
@@ -362,6 +367,100 @@ test(
           assert.equal((await rows(sheet._id)).length, 0)
           assert.equal((await rows(meta._id)).length, 1)
           await run((await rows(meta._id))[0])
+        },
+      )
+
+      await t.test(
+        'Sheet feedback uses its own consent, optional shared dataset and delivery state',
+        async () => {
+          process.env.GOOGLE_SHEETS_ADMIN_EMAILS = 'owner@example.test,other-owner@example.test'
+          const campaign2 = await SheetConnection.create({
+            workspaceId,
+            spreadsheetId: 'fixture',
+            sheetId: 3,
+          })
+          const endpoint = (id: unknown) =>
+            '/integrations/google-sheets/' + String(id) + '/meta-feedback'
+          const first = endpoint(campaignId)
+          const second = endpoint(campaign2._id)
+          const settings = { datasetId: '880', accessToken: 'sheet-only-token' }
+          assert.equal((await request(first, clientA, 'PUT', settings)).status, 403)
+          assert.equal((await request(first, otherOwner, 'GET')).status, 404)
+          assert.equal((await request(first, owner, 'PUT', settings)).status, 200)
+          assert.equal((await request(second, owner, 'PUT', { datasetId: '880' })).status, 200)
+          assert.deepEqual(await (await request(second)).json(), {
+            datasetId: '880',
+            tokenExpired: false,
+            datasets: ['880'],
+          })
+          const sheetLead = async (campaignSheetId: string) => {
+            const leadId = String(++nextId)
+            return Lead.create({
+              workspaceId,
+              campaignSheetId,
+              sheetMetaLeadId: leadId,
+              name: 'Imported Sheet lead',
+              status: 'New',
+              source: 'Google Sheets',
+              consent: 'granted',
+              createdAt: new Date(Date.now() - 60_000),
+            })
+          }
+          const a = await sheetLead(campaignId)
+          const b = await sheetLead(String(campaign2._id))
+          const sheetEvents = (leadId: unknown) =>
+            LeadEvent.find({ workspaceId, leadId: String(leadId), type: sheetConversionType }).sort(
+              '_id',
+            )
+          const allowFeedback = (leadId: unknown) =>
+            request('/leads/' + String(leadId), owner, 'PATCH', { sheetFeedbackConsent: 'granted' })
+          assert.equal((await move(a._id, 'Interested')).status, 200)
+          assert.equal((await sheetEvents(a._id))[0]?.errorClass, 'consent_not_granted')
+          assert.equal((await allowFeedback(a._id)).status, 200)
+          assert.equal((await allowFeedback(b._id)).status, 200)
+          assert.equal((await move(a._id, 'Converted')).status, 200)
+          assert.equal((await move(b._id, 'Interested')).status, 200)
+          const sentBefore = calls.length
+          const [converted] = (await sheetEvents(a._id)).filter(
+            (event) => event.status === 'pending',
+          )
+          const [qualified] = await sheetEvents(b._id)
+          await processConversion(String(qualified._id), new Date(), sheetConversionType)
+          assert.equal(calls[sentBefore]?.dataset, '880')
+          assert.equal(calls[sentBefore]?.token, 'Bearer ' + settings.accessToken)
+          assert.equal(calls[sentBefore]?.body.data[0]?.event_name, 'Lead_Qualified')
+          assert.deepEqual(calls[sentBefore]?.body.data[0]?.user_data, {
+            lead_id: b.sheetMetaLeadId,
+          })
+          assert.equal((await rows(b._id)).length, 0)
+          assert.equal((await request(first, owner, 'DELETE')).status, 200)
+          await processConversion(String(converted._id), new Date(), sheetConversionType)
+          assert.equal((await LeadEvent.findById(converted._id))?.errorClass, 'no_dataset')
+          assert.equal(calls.length, sentBefore + 1)
+          assert.equal((await move(b._id, 'Converted')).status, 200)
+          const [waiting] = (await sheetEvents(b._id)).filter((event) => event.status === 'pending')
+          mode = 'expired'
+          try {
+            await processConversion(String(waiting._id), new Date(), sheetConversionType)
+          } finally {
+            mode = 'ok'
+          }
+          assert.equal((await LeadEvent.findById(waiting._id))?.errorClass, 'token_expired')
+          assert.equal((await (await request(second)).json()).tokenExpired, true)
+          assert.equal(
+            (
+              await request(second, owner, 'PUT', {
+                datasetId: '880',
+                accessToken: 'sheet-rotated-token',
+              })
+            ).status,
+            200,
+          )
+          await processConversion(String(waiting._id), new Date(), sheetConversionType)
+          assert.equal((await LeadEvent.findById(waiting._id))?.status, 'sent')
+          assert.equal(calls.at(-1)?.token, 'Bearer sheet-rotated-token')
+          assert.equal((await MetaConnection.findById(connectionId))?.health, 'valid')
+          delete process.env.GOOGLE_SHEETS_ADMIN_EMAILS
         },
       )
 

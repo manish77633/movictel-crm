@@ -55,6 +55,41 @@ const headerKey = (value: string) =>
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '')
 
+const sheetMetadataHeaders = new Set([
+  ...Object.values(aliases).flat(),
+  ...dateHeaders,
+  'ad_id',
+  'ad_name',
+  'adset_id',
+  'adset_name',
+  'ad_set_id',
+  'ad_set_name',
+  'campaign_id',
+  'form_id',
+  'form_name',
+  'page_id',
+  'page_name',
+  'is_organic',
+  'platform',
+  'lead_status',
+])
+
+export function sheetAnswerFields(fields: unknown[]) {
+  return fields.flatMap((field) => {
+    if (
+      !field ||
+      typeof field !== 'object' ||
+      !('label' in field) ||
+      typeof field.label !== 'string' ||
+      !('value' in field) ||
+      typeof field.value !== 'string'
+    )
+      return []
+    const key = headerKey(field.label)
+    return key && !sheetMetadataHeaders.has(key) ? [{ label: field.label, value: field.value }] : []
+  })
+}
+
 function dateOrder(locale?: string) {
   if (!locale) return undefined
   try {

@@ -75,6 +75,30 @@ The command uses the backend MySQL connection and does not require Redis.
 The existing API also runs a persistent BullMQ worker by default for other CRM
 features. Use a VPS or another runtime supporting that worker for the full CRM.
 
+### Meta feedback for campaign sheets
+
+Configure `META_GRAPH_VERSION` and the `TOKEN_ENCRYPTION_KEY` keyring on the API.
+In **Admin panel → Campaign sheets → Meta feedback**, save the client's Events
+Manager CRM dataset ID and Conversions API token. In the same workspace, select
+that dataset ID on additional campaigns to reuse its token. Replacing the token
+updates all sheet campaigns attached to that dataset. Disconnecting removes the
+mapping for the selected campaign. Replacing the workbook or primary tab also
+clears the mapping so the new source can be reviewed before sending feedback.
+
+Use the original Meta Lead ID in the Sheet's Lead ID column. Run **Sync now**
+after deploying to populate the ID on previously imported rows. In **Edit lead**,
+record **Meta feedback consent** only when permission to send CRM outcomes to Meta
+has been obtained. Moving the lead to **Interested** or **Converted** then queues
+`Lead_Qualified` or `Lead_Converted`, respectively. Saving a mapping, syncing a
+Sheet, or recording consent does not send previous status changes. The lead's
+timeline shows the result. For a staging smoke test, set `META_TEST_EVENT_CODE`
+on a non-production API, then verify the event in Meta Events Manager.
+
+The Sheet sender uses its own mappings, credentials, event type, and delivery
+schedule. Its setup uses the dataset token and does not require Facebook Login
+or a lead webhook. Connect only campaigns whose Meta leads belong to the
+configured client and use a single ingestion path for each form.
+
 ## New lead notifications
 
 Under **Admin panel → Client access → Campaigns**, select each sheet connection

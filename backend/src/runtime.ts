@@ -107,7 +107,12 @@ export function manager(req: Request) {
   if (req.role !== 'owner' && req.role !== 'admin')
     failure(403, 'Only an owner or admin can do this.')
 }
-export function leadFilter(req: Request) {
+type LeadScope = Pick<
+  Request,
+  'workspaceId' | 'role' | 'campaignSheetIds' | 'campaignTabs' | 'clientTeamOwnerId'
+> & { userId?: string }
+
+export function leadFilter(req: LeadScope) {
   const rules = campaignTabRules(req.campaignTabs)
   const restricted = req.campaignSheetIds
   const unrestrictedTabs = restricted?.filter(
@@ -134,9 +139,52 @@ export function leadFilter(req: Request) {
     }),
   }
 }
+
+export const lockedLeadMessage = 'Please update previous lead statuses to view new leads.'
+const clientLeadBatchSize = 20
+
+export function batchProgress(
+  leads: { _id: unknown; status?: string | null; statusUpdatedAt?: Date | null }[],
+) {
+  const pending = (lead: (typeof leads)[number]) =>
+    !lead.statusUpdatedAt && (!lead.status || lead.status === 'New')
+  const firstPending = leads.findIndex(pending)
+  const batchEnd = (Math.floor(firstPending / clientLeadBatchSize) + 1) * clientLeadBatchSize
+  const unlockedCount =
+    firstPending === -1 ? leads.length : Math.min(leads.length, batchEnd)
+  const lockedIds = new Set(leads.slice(unlockedCount).map((lead) => String(lead._id)))
+  const pendingIds = leads.slice(0, unlockedCount).filter(pending).map((lead) => String(lead._id))
+  return {
+    lockedIds,
+    pendingIds,
+    counts: {
+      pending: pendingIds.length,
+      updated: unlockedCount - pendingIds.length,
+      locked: lockedIds.size,
+    },
+  }
+}
+
+export async function clientLeadProgress(scope: LeadScope, session?: ClientSession) {
+  if (scope.role !== 'client') return undefined
+  const leads = await Lead.find(leadFilter(scope))
+    .select('_id status statusUpdatedAt')
+    .sort('createdAt _id')
+    .session(session ?? null)
+    .lean()
+  return batchProgress(leads)
+}
+
+export async function requireUnlockedLead(req: Request, leadId: string, session?: ClientSession) {
+  if ((await clientLeadProgress(req, session))?.lockedIds.has(leadId))
+    return failure(423, lockedLeadMessage)
+}
+
 export async function visibleLead(req: Request, leadId: string) {
   const lead = await Lead.findOne({ ...leadFilter(req), _id: leadId })
-  return lead ?? failure(404, 'Lead not found.')
+  if (!lead) return failure(404, 'Lead not found.')
+  await requireUnlockedLead(req, leadId)
+  return lead
 }
 export async function record(
   workspaceId: string,

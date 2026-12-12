@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import type { ReactNode } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import { Button, LandingTheme } from '../components/landing/primitives'
@@ -27,6 +28,7 @@ import { LeadWheel } from './lead-wheel'
 import { BentoStory } from './bento-stories'
 import { LandingWorkflow } from './landing-workflow'
 import { LandingWorkspace } from './landing-workspace'
+import { LandingAccountLink, LandingSession } from './landing-session'
 import s from './landing.module.css'
 
 export const metadata: Metadata = {
@@ -100,9 +102,17 @@ function DemoLink() {
   )
 }
 
-export default function Home() {
+function LandingShell({ children }: { children: ReactNode }) {
   return (
     <LandingTheme className={s.landing}>
+      <LandingSession>{children}</LandingSession>
+    </LandingTheme>
+  )
+}
+
+export default function Home() {
+  return (
+    <LandingShell>
       <LandingSmoothScroll />
       <header className={s.header} data-landing-nav>
         <div className={s.navInner}>
@@ -115,7 +125,7 @@ export default function Home() {
             ))}
           </nav>
           <div className={s.headerActions}>
-            <Link href="/account">Log in</Link>
+            <LandingAccountLink button />
             <Button href="/workspace?demo=1" trailingIcon={<ArrowRight size={15} />}>
               Try demo
             </Button>
@@ -503,9 +513,7 @@ export default function Home() {
           <p data-story-intro>See how the workspace feels with a queue of sample leads.</p>
           <div className={s.actions}>
             <DemoLink />
-            <Button variant="secondary-grey" href="/account">
-              Log in
-            </Button>
+            <LandingAccountLink button />
           </div>
         </section>
       </main>
@@ -524,7 +532,7 @@ export default function Home() {
         </div>
         <div>
           <strong>Workspace</strong>
-          <Link href="/account">Log in</Link>
+          <LandingAccountLink />
           <Link href="/workspace?demo=1">Interactive demo</Link>
         </div>
         <div>
@@ -532,6 +540,6 @@ export default function Home() {
           <a href="#faq">Frequently asked questions</a>
         </div>
       </footer>
-    </LandingTheme>
+    </LandingShell>
   )
 }

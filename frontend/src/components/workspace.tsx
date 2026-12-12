@@ -113,6 +113,7 @@ const adminTabs = [
 ] as const
 
 type View = (typeof navigation)[number][0]
+type LeadProgress = { pending: number; updated: number; locked: number }
 const primaryViews: readonly View[] = ['Overview', 'Leads', 'Pipeline', 'Support', 'Settings']
 const leadSourceOptions = [
   { value: 'Google Sheets', label: 'Google Sheets' },
@@ -286,6 +287,7 @@ function WorkspaceContent() {
     [sort, setSort] = useState('newest'),
     [page, setPage] = useState(1)
   const [selection, setSelection] = useState<string[]>([])
+  const [pendingBatch, setPendingBatch] = useState(false)
   const [selectedSheet, setSelectedSheet] = useState('')
   const [editingClient, setEditingClient] = useState<Member>()
   const [clientCampaignIds, setClientCampaignIds] = useState<string[] | null>(null)
@@ -407,8 +409,9 @@ function WorkspaceContent() {
     ...(source && { source }),
     ...(agent && { assignedTo: agent }),
     ...(batch && view === 'Leads' && { batch }),
+    ...(pendingBatch && workspace?.role === 'client' && { pendingBatch: '1' }),
   })
-  const leadQuery = useApi<{ rows: Lead[]; total: number }>(
+  const leadQuery = useApi<{ rows: Lead[]; total: number; progress?: LeadProgress }>(
     scope,
     '/leads?' + filters,
     ['Leads', 'Pipeline', 'Follow-ups'].includes(view),
@@ -420,6 +423,11 @@ function WorkspaceContent() {
     ['Overview', 'Analytics'].includes(view),
   )
   const team = useApi<Member[]>(scope, '/team', true)
+  const clientProgress = useApi<Record<string, LeadProgress>>(
+    scope,
+    '/team/lead-progress',
+    adminPanel && view === 'Admin panel',
+  )
   const clientProfilePath = '/team/clients/' + editingClient?._id + '/account'
   const clientProfile = useApi<ClientProfile>(
     scope,
@@ -441,6 +449,57 @@ function WorkspaceContent() {
     true,
     true,
   )
+  const [soundEnabled, setSoundEnabled] = useState(false)
+  const audioContext = useRef<AudioContext | null>(null)
+  const lastNewAlert = useRef<{ scope: string | undefined; key: string } | null>(null)
+  const newestLeadAlert = useApi<NotificationPage>(
+    scope,
+    '/notifications?category=new-leads&limit=1',
+    soundEnabled && !demo && !preview,
+  )
+  const newest = newestLeadAlert.data?.rows[0]
+  useEffect(() => {
+    if (!soundEnabled || !newestLeadAlert.data || demo || preview) return
+    const key = newest ? newest.createdAt + ':' + newest._id : ''
+    const previous = lastNewAlert.current
+    if (previous && previous.scope === scope && previous.key >= key) return
+    lastNewAlert.current = { scope, key }
+    const audio = audioContext.current
+    if (!previous || previous.scope !== scope || audio?.state !== 'running') return
+    const start = audio.currentTime
+    const tone = audio.createOscillator()
+    const volume = audio.createGain()
+    tone.frequency.setValueAtTime(740, start)
+    tone.frequency.setValueAtTime(988, start + 0.1)
+    volume.gain.setValueAtTime(0.1, start)
+    volume.gain.exponentialRampToValueAtTime(0.001, start + 0.27)
+    tone.connect(volume).connect(audio.destination)
+    tone.start(start)
+    tone.stop(start + 0.28)
+  }, [scope, soundEnabled, newestLeadAlert.data, newest, demo, preview])
+  useEffect(
+    () => () => {
+      const audio = audioContext.current
+      audioContext.current = null
+      if (audio) void audio.close().catch(() => {})
+    },
+    [],
+  )
+  async function toggleNotificationSound() {
+    if (soundEnabled) {
+      setSoundEnabled(false)
+      lastNewAlert.current = null
+      return
+    }
+    try {
+      const audio = audioContext.current ?? new AudioContext()
+      audioContext.current = audio
+      await audio.resume()
+      setSoundEnabled(true)
+    } catch {
+      setToast('Notification sound is unavailable in this browser.')
+    }
+  }
   const notificationSettings = useApi<{ leadEmailEnabled: boolean }>(
     scope,
     '/notification-settings',
@@ -1242,6 +1301,38 @@ function WorkspaceContent() {
                   </button>
                 </div>
               )}
+              {!!leadQuery.data?.progress?.locked && (
+                <div className="toolbar" role="status">
+                  <span>
+                    Please update previous lead statuses to view new leads.{' '}
+                    {leadQuery.data.progress.pending} pending · {leadQuery.data.progress.locked} locked
+                  </span>
+                  <button
+                    className="button"
+                    type="button"
+                    onClick={() => {
+                      setPendingBatch(!pendingBatch)
+                      setPage(1)
+                      if (!pendingBatch) {
+                        setSearch('')
+                        setQuery('')
+                        setStatus('')
+                        setSource('')
+                        setAgent('')
+                        setSelectedSheet('')
+                        if (batch) go('Leads')
+                      }
+                    }}
+                  >
+                    {pendingBatch ? 'Show all leads' : 'Show pending batch'}
+                  </button>
+                </div>
+              )}
+              {pendingBatch && !leadQuery.data?.progress?.locked && !!leadQuery.data && (
+                <button className="button" type="button" onClick={() => setPendingBatch(false)}>
+                  Show all leads
+                </button>
+              )}
               {leadQuery.isError ? (
                 <ErrorLine
                   message={leadQuery.error.message}
@@ -1555,6 +1646,13 @@ function WorkspaceContent() {
                           <div>
                             {member.user?.name || member.role}
                             <small>{member.user?.email}</small>
+                            {clientProgress.data?.[member._id] && (
+                              <small>
+                                Pending: {clientProgress.data[member._id].pending} · Updated:{' '}
+                                {clientProgress.data[member._id].updated} · Locked:{' '}
+                                {clientProgress.data[member._id].locked}
+                              </small>
+                            )}
                           </div>
                         </div>
                         <div className="toolbar">
@@ -1923,9 +2021,11 @@ function WorkspaceContent() {
                   <details className="lead-sheet-details">
                     <summary>
                       <Sheet size={16} aria-hidden="true" />{' '}
-                      {['Facebook', 'Instagram'].includes(row.source)
-                        ? 'Meta source details'
-                        : 'Imported fields'}{' '}
+                      {workspace?.role === 'client'
+                        ? 'Form answers'
+                        : ['Facebook', 'Instagram'].includes(row.source)
+                          ? 'Meta source details'
+                          : 'Imported fields'}{' '}
                       <span>{row.sheetFields.length}</span>
                     </summary>
                     <dl className="lead-sheet-fields">
@@ -2082,11 +2182,27 @@ function WorkspaceContent() {
                 await change('/leads/' + row._id, 'PATCH', {
                   ...details,
                   ...(input.phone !== (row.phone || '') && { phone }),
+                  ...(input.sheetFeedbackConsent && {
+                    sheetFeedbackConsent: input.sheetFeedbackConsent,
+                  }),
                 })
                 setDialog('details')
               }}
             >
               <LeadFields row={row} />
+              {row.source === 'Google Sheets' && (
+                <label>
+                  Meta feedback consent
+                  <select
+                    name="sheetFeedbackConsent"
+                    defaultValue={row.sheetFeedbackConsent || 'unknown'}
+                  >
+                    <option value="unknown">Unknown</option>
+                    <option value="granted">Granted</option>
+                    <option value="opted_out">Opted out</option>
+                  </select>
+                </label>
+              )}
             </ActionForm>
           ) : detailsQuery.isError ? (
             <ErrorLine
@@ -2447,6 +2563,8 @@ function WorkspaceContent() {
             }
           }}
           mobileNavigation={mobileTabs(true)}
+          soundEnabled={soundEnabled}
+          toggleSound={demo || preview ? undefined : () => void toggleNotificationSound()}
           emailSettings={
             canUseTeam ? () => go(canCreateTeamMember ? 'Team' : 'Settings') : undefined
           }

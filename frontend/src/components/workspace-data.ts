@@ -239,7 +239,7 @@ export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdi
         void client.invalidateQueries({
           queryKey: ['workspace', scope],
           predicate: ({ queryKey }) =>
-            /^\/(leads|analytics|dashboard|campaign-sheets|support|notifications|integrations\/google-sheets)(\/|\?|$)/.test(
+            /^\/(leads|analytics|dashboard|campaign-sheets|support|notifications|team\/lead-progress|integrations\/google-sheets)(\/|\?|$)/.test(
               String(queryKey[2]),
             ),
         })

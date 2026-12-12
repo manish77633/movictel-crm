@@ -21,7 +21,18 @@ import {
   SupportMessage,
   User,
 } from './models.js'
-import { failure, leadFilter, manager, publish, record, schedule, visibleLead } from './runtime.js'
+import {
+  clientLeadProgress,
+  failure,
+  leadFilter,
+  lockedLeadMessage,
+  manager,
+  publish,
+  record,
+  requireUnlockedLead,
+  schedule,
+  visibleLead,
+} from './runtime.js'
 import { email, followUp, id, lead, line, password, role, statuses } from './validation.js'
 import { digest, passwordHash, randomToken } from './security.js'
 import { isSheetAdmin, selectedTabs, sheetAdminEmails } from './sheet-sources.js'
@@ -29,6 +40,7 @@ import { sendEmail } from './auth.js'
 import { queueConversion } from './meta-conversions.js'
 import { conversionTimeline } from './meta-conversion-routes.js'
 import { frontend, production } from './config.js'
+import { leadResponse } from './lead-response.js'
 
 export const crm = Router()
 const leadInput = lead.partial()
@@ -44,6 +56,7 @@ const leadsFilter = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
   sort: z.enum(['newest', 'oldest', 'name']).default('newest'),
   batch: z.uuid().optional(),
+  pendingBatch: z.literal('1').optional(),
 })
 function filteredLeads(req: Request, query: z.infer<typeof leadsFilter>) {
   const { q, status, source, assignedTo, campaign, campaignSheetId } = query
@@ -65,17 +78,30 @@ function filteredLeads(req: Request, query: z.infer<typeof leadsFilter>) {
 }
 crm.get('/leads', async (req, res) => {
   const query = leadsFilter.parse(req.query)
+  const progress = await clientLeadProgress(req)
   const batchScope = query.batch && {
     workspaceId: req.workspaceId,
     userId: req.userId,
     batchId: query.batch,
   }
   const digest = batchScope ? await LeadDigest.findOne(batchScope).select('leadIds').lean() : null
+  const notifiedIds = batchScope
+    ? digest?.leadIds ?? (await Notification.distinct('leadId', batchScope))
+    : undefined
+  const includedIds =
+    query.pendingBatch && progress
+      ? progress.pendingIds.filter((id) => !notifiedIds || notifiedIds.includes(id))
+      : notifiedIds
   const filter = {
     ...filteredLeads(req, query),
-    ...(batchScope && {
-      _id: { $in: digest?.leadIds ?? (await Notification.distinct('leadId', batchScope)) },
-    }),
+    ...(includedIds || (query.q && progress)
+      ? {
+          _id: {
+            ...(includedIds && { $in: includedIds }),
+            ...(query.q && progress && { $nin: [...progress.lockedIds] }),
+          },
+        }
+      : {}),
   }
   const sort =
     query.sort === 'name'
@@ -92,10 +118,18 @@ crm.get('/leads', async (req, res) => {
       .lean(),
     Lead.countDocuments(filter),
   ])
-  res.json({ rows, total })
+  res.json({
+    rows: rows.map((row) => leadResponse(req, row, progress?.lockedIds)),
+    total,
+    progress: progress?.counts,
+  })
 })
 crm.get('/leads/export', async (req, res) => {
-  const rows = await Lead.find(filteredLeads(req, leadsFilter.parse(req.query)))
+  const progress = await clientLeadProgress(req)
+  const rows = await Lead.find({
+    ...filteredLeads(req, leadsFilter.parse(req.query)),
+    ...(progress && { _id: { $nin: [...progress.lockedIds] } }),
+  })
     .select('name phone email company source campaign campaignSheetName status')
     .sort('-createdAt')
     .limit(10_000)
@@ -159,7 +193,8 @@ crm.post('/leads', async (req, res) => {
   })
   await record(req.workspaceId, String(row._id), 'lead.created', 'Lead added', req.userId)
   publish(req.workspaceId)
-  res.status(201).json(row)
+  const progress = await clientLeadProgress(req)
+  res.status(201).json(leadResponse(req, row.toObject(), progress?.lockedIds))
 })
 crm.get('/leads/:id', async (req, res) => {
   const leadId = id.parse(req.params.id)
@@ -175,7 +210,13 @@ crm.get('/leads/:id', async (req, res) => {
   const timeline = [...activities, ...conversions]
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
     .slice(0, 100)
-  res.json({ row, notes, activities: timeline, followUps, conversation })
+  res.json({
+    row: leadResponse(req, row.toObject()),
+    notes,
+    activities: timeline,
+    followUps,
+    conversation,
+  })
 })
 async function changeLead(
   req: Request,
@@ -185,9 +226,13 @@ async function changeLead(
 ) {
   const row = await Lead.findOne({ ...leadFilter(req), _id: leadId }).session(session)
   if (!row) return failure(404, 'Lead not found.')
+  await requireUnlockedLead(req, leadId, session)
   const oldStatus = row.status
   const changedAt = new Date()
+  if (input.sheetFeedbackConsent !== undefined && row.source !== 'Google Sheets')
+    return failure(400, 'Sheet feedback consent applies only to Google Sheets leads.')
   row.set(input)
+  if (input.status && input.status !== oldStatus) row.statusUpdatedAt = changedAt
   if (input.consent === 'granted' && row.isModified('consent')) row.set('consentAt', changedAt)
   if (input.status === 'Contacted' && !row.contactedAt) row.set('contactedAt', changedAt)
   const edited = row.isModified()
@@ -221,7 +266,7 @@ async function changeLead(
       { session },
     )
   }
-  return row
+  return leadResponse(req, row.toObject())
 }
 async function updateLead(req: Request, input: z.infer<typeof leadInput>) {
   const leadId = id.parse(req.params.id)
@@ -297,9 +342,10 @@ crm.post('/leads/bulk-assign', async (req, res) => {
   res.json({ ok: true })
 })
 async function visibleIds(req: Request) {
-  return req.role === 'agent' || req.campaignSheetIds
-    ? await Lead.distinct('_id', leadFilter(req)).then((ids) => ids.map(String))
-    : undefined
+  if (req.role !== 'agent' && req.role !== 'client' && !req.campaignSheetIds) return
+  const progress = await clientLeadProgress(req)
+  const ids = await Lead.distinct('_id', leadFilter(req))
+  return ids.map(String).filter((id) => !progress?.lockedIds.has(id))
 }
 crm.get('/followups', async (req, res) => {
   const ids = await visibleIds(req)
@@ -386,7 +432,11 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
   const to = query.to ? new Date(query.to) : new Date()
   if (!query.allDates && (to < from || to.getTime() - from.getTime() > 366 * 86400_000))
     return failure(400, 'Choose a date range up to one year.')
-  const visible = filteredLeads(req, query)
+  const progress = await clientLeadProgress(req)
+  const visible = {
+    ...filteredLeads(req, query),
+    ...(query.q && progress && { _id: { $nin: [...progress.lockedIds] } }),
+  }
   const dateRange = { $gte: from, $lte: to }
   const sheetSource = 'Google Sheets'
   const filter = query.allDates
@@ -478,7 +528,33 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
     },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ])
-  res.json({ ...report[0], recent, messages, dates })
+  res.json({
+    ...report[0],
+    ...(req.role === 'client' && { forms: [] }),
+    recent: recent.map((row) => leadResponse(req, row, progress?.lockedIds)),
+    messages,
+    dates,
+  })
+})
+crm.get('/team/lead-progress', async (req, res) => {
+  manager(req)
+  const clients = await Member.find({
+    workspaceId: req.workspaceId,
+    role: 'client',
+    clientTeamOwnerId: null,
+  }).lean()
+  const progress = []
+  for (const client of clients) {
+    const result = await clientLeadProgress({
+      workspaceId: req.workspaceId,
+      role: 'client',
+      clientTeamOwnerId: String(client._id),
+      campaignSheetIds: client.campaignSheetIds,
+      campaignTabs: client.campaignTabs,
+    })
+    progress.push([String(client._id), result?.counts])
+  }
+  res.json(Object.fromEntries(progress))
 })
 crm.get('/team', async (req, res) => {
   const rows = await Member.find({
@@ -931,7 +1007,7 @@ crm.delete('/team/:id', async (req, res) => {
 })
 async function notificationFilter(req: Request) {
   const ids =
-    req.role === 'client' && !req.campaignSheetIds
+    req.role === 'client'
       ? await Lead.distinct('_id', leadFilter(req)).then((ids) => ids.map(String))
       : await visibleIds(req)
   return { workspaceId: req.workspaceId, userId: req.userId, ...(ids && { leadId: { $in: ids } }) }
@@ -952,12 +1028,16 @@ crm.get('/notifications', async (req, res) => {
     })
     .parse(req.query)
   const filter = await notificationFilter(req)
+  const progress = await clientLeadProgress(req)
   const matching = {
     ...filter,
     ...(input.category !== 'all' && notificationCategories[input.category]),
     ...(input.status === 'read' && { read: true }),
     ...(input.status === 'unread' && { read: { $ne: true } }),
-    ...(input.q && { text: new RegExp(escape(input.q), 'i') }),
+    ...(input.q && {
+      text: new RegExp(escape(input.q), 'i'),
+      ...(progress && { leadId: { ...filter.leadId, $nin: [...progress.lockedIds] } }),
+    }),
   }
   const [total, all, unread, newLeads, followUps, other] = await Promise.all([
     Notification.countDocuments(matching),
@@ -973,7 +1053,11 @@ crm.get('/notifications', async (req, res) => {
     .skip((page - 1) * input.limit)
     .limit(input.limit)
   res.json({
-    rows,
+    rows: rows.map((row) =>
+      progress?.lockedIds.has(row.leadId ?? '')
+        ? { ...row.toObject(), text: lockedLeadMessage }
+        : row,
+    ),
     unread,
     total,
     page,

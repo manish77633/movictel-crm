@@ -2,6 +2,7 @@ export const stages = ['New', 'Contacted', 'Interested', 'Follow-up', 'Converted
 export type Stage = (typeof stages)[number]
 export type Lead = {
   _id: string
+  locked?: boolean
   name: string
   phone?: string
   email?: string
@@ -12,6 +13,7 @@ export type Lead = {
   campaignSheetName?: string
   sheetFields?: { label: string; value: string }[]
   status: Stage
+  sheetFeedbackConsent?: string
   consent?: string
   assignedTo?: string
   tags?: string[]

@@ -4,7 +4,7 @@ import { env, production } from './config.js'
 import { transaction } from './database.js'
 import { graph, GraphError } from './graph.js'
 import { log } from './logging.js'
-import { metaConfig } from './meta-config.js'
+import { metaConfig, sheetFeedbackConfig } from './meta-config.js'
 import { saveMetaHealth } from './meta-health.js'
 import {
   Lead,
@@ -14,6 +14,7 @@ import {
   MetaLeadForm,
   MetaPage,
   MetaStageEventMapping,
+  SheetConnection,
   Workspace,
 } from './models.js'
 import { publish } from './runtime.js'
@@ -21,6 +22,17 @@ import { digest } from './security.js'
 import { statuses } from './validation.js'
 
 export const conversionType = 'meta.crm_stage'
+export const sheetConversionType = 'sheets.crm_stage'
+
+export function sheetFeedbackDatasetScope(workspaceId: string) {
+  return { workspaceId, connectionId: 'google-sheets' }
+}
+
+function sheetFeedbackCampaign(workspaceId: string, campaignId: string) {
+  return SheetConnection.findOne({ workspaceId, _id: campaignId, kind: { $ne: 'meta' } }).select(
+    'feedbackDatasetRecordId',
+  )
+}
 const day = 86_400_000
 export const conversionStage = z.enum(statuses)
 export const conversionEventName = z
@@ -103,6 +115,9 @@ export function conversionPayload(event: {
 type ConversionLead = {
   _id: unknown
   workspaceId: string
+  source?: string
+  sheetMetaLeadId?: string
+  sheetFeedbackConsent?: string
   metaLeadId?: string
   metaFormId?: string
   metaClientId?: string
@@ -158,6 +173,37 @@ export async function queueConversion(
   changeId: string,
   session: ClientSession,
 ) {
+  if (row.source === 'Google Sheets') {
+    if (!sheetFeedbackConfig.configured || !row.campaignSheetId || !row.sheetMetaLeadId) return
+    if (stage !== 'Interested' && stage !== 'Converted') return
+    const campaign = await sheetFeedbackCampaign(row.workspaceId, row.campaignSheetId).session(
+      session,
+    )
+    if (!campaign?.feedbackDatasetRecordId) return
+    const errorClass = row.sheetFeedbackConsent !== 'granted' ? 'consent_not_granted' : undefined
+    const eventId = digest([String(row._id), sheetConversionType, stage, changeId].join(':'))
+    await LeadEvent.updateOne(
+      { eventId },
+      {
+        $setOnInsert: {
+          workspaceId: row.workspaceId,
+          leadId: String(row._id),
+          type: sheetConversionType,
+          stage,
+          eventName: defaults[stage],
+          occurredAt,
+          campaignId: row.campaignSheetId,
+          datasetRecordId: campaign.feedbackDatasetRecordId,
+          status: errorClass ? 'skipped' : 'pending',
+          errorClass,
+          attempts: 0,
+          ...(!errorClass && { metaLeadId: row.sheetMetaLeadId }),
+        },
+      },
+      { upsert: true, session },
+    )
+    return
+  }
   if (!row.metaLeadId && !row.metaFormId && !row.metaConnectionId) return
   const { workspaceId } = row
   const leadId = String(row._id)
@@ -219,10 +265,11 @@ export async function queueConversion(
   )
 }
 
-export function dueConversions(now = new Date()) {
+export function dueConversions(now = new Date(), type = conversionType) {
+  const config = type === sheetConversionType ? sheetFeedbackConfig : metaConfig
   return {
-    type: conversionType,
-    ...(!metaConfig.configured && { _id: { $exists: false } }),
+    type,
+    ...(!config.configured && { _id: { $exists: false } }),
     status: 'pending',
     $and: [
       { $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: now } }] },
@@ -239,12 +286,13 @@ const resultSchema = z.object({
     .optional()
     .catch(undefined),
 })
-export async function processConversion(eventId: string, now = new Date()) {
-  if (!metaConfig.configured) return
+export async function processConversion(eventId: string, now = new Date(), type = conversionType) {
+  const config = type === sheetConversionType ? sheetFeedbackConfig : metaConfig
+  if (!config.configured) return
   const leaseUntil = new Date(now.getTime() + 300_000)
   const scope = { _id: eventId, leaseUntil }
   const event = await LeadEvent.findOneAndUpdate(
-    { _id: eventId, ...dueConversions(now) },
+    { _id: eventId, ...dueConversions(now, type) },
     {
       $set: { leaseUntil },
     },
@@ -280,22 +328,25 @@ export async function processConversion(eventId: string, now = new Date()) {
   try {
     if (!event.occurredAt || !event.metaLeadId || !event.eventName)
       return await finish('skipped', 'no_lead_id')
+    const fromSheet = event.type === sheetConversionType
     const row = await Lead.findOne({ workspaceId, _id: event.leadId, archivedAt: null }).lean()
     if (
       !row ||
-      row.metaLeadId !== event.metaLeadId ||
+      (row.source === 'Google Sheets') !== fromSheet ||
+      (fromSheet ? row.sheetMetaLeadId : row.metaLeadId) !== event.metaLeadId ||
       (row.metaClientId ?? null) !== (event.clientId ?? null) ||
       (row.campaignSheetId ?? null) !== (event.campaignId ?? null) ||
       !(await Workspace.exists({ _id: workspaceId, archivedAt: null }))
     )
       return await finish('skipped', 'lead_unavailable')
-    if (!inWindow(event.occurredAt, row.receivedAt ?? row.createdAt, now))
+    if (!inWindow(event.occurredAt, fromSheet ? undefined : (row.receivedAt ?? row.createdAt), now))
       return await finish('skipped', 'outside_time_window')
-    if (row.consent !== 'granted') return await finish('skipped', 'consent_not_granted')
+    if ((fromSheet ? row.sheetFeedbackConsent : row.consent) !== 'granted')
+      return await finish('skipped', 'consent_not_granted')
     const earlier = await LeadEvent.exists({
       workspaceId,
       leadId: event.leadId,
-      type: conversionType,
+      type: event.type,
       status: 'pending',
       datasetRecordId: event.datasetRecordId,
       $or: [
@@ -305,32 +356,43 @@ export async function processConversion(eventId: string, now = new Date()) {
     })
     if (earlier)
       return await finish('pending', event.errorClass ?? null, new Date(now.getTime() + 5000))
-    const connection = await MetaConnection.findOne({
-      workspaceId,
-      _id: event.connectionId,
-      clientId: event.clientId ?? null,
-    }).lean()
+    const connection = fromSheet
+      ? undefined
+      : await MetaConnection.findOne({
+          workspaceId,
+          _id: event.connectionId,
+          clientId: event.clientId ?? null,
+        }).lean()
+    const campaign =
+      fromSheet && event.campaignId
+        ? await sheetFeedbackCampaign(workspaceId, event.campaignId)
+        : undefined
     const dataset = await MetaDataset.findOne({
       workspaceId,
       _id: event.datasetRecordId,
-      connectionId: event.connectionId,
+      connectionId: fromSheet
+        ? sheetFeedbackDatasetScope(workspaceId).connectionId
+        : event.connectionId,
     })
       .select('+encryptedAccessToken')
       .lean()
     if (
       !dataset?.datasetId ||
       !dataset.encryptedAccessToken ||
-      (!dataset.connectionDefault && !dataset.campaignIds?.includes(event.campaignId ?? ''))
+      (fromSheet
+        ? campaign?.feedbackDatasetRecordId !== event.datasetRecordId
+        : !dataset.connectionDefault && !dataset.campaignIds?.includes(event.campaignId ?? ''))
     )
       return await finish('skipped', 'no_dataset')
 
-    if (dataset.tokenInvalidAt && connection && connection.status !== 'revoked')
+    if (dataset.tokenInvalidAt && (fromSheet || (connection && connection.status !== 'revoked')))
       return await finish('pending', 'token_expired', new Date(now.getTime() + 60_000))
     if (
-      !connection ||
-      connection.status !== 'active' ||
-      connection.health === 'invalid' ||
-      (connection.tokenExpiresAt && connection.tokenExpiresAt <= now)
+      !fromSheet &&
+      (!connection ||
+        connection.status !== 'active' ||
+        connection.health === 'invalid' ||
+        (connection.tokenExpiresAt && connection.tokenExpiresAt <= now))
     )
       return await finish('skipped', 'connection_unavailable')
 
@@ -347,7 +409,7 @@ export async function processConversion(eventId: string, now = new Date()) {
         hashedEmail: event.hashedEmail,
         hashedPhone: event.hashedPhone,
       })
-      const token = metaConfig.tokenCipher.decrypt(dataset.encryptedAccessToken)
+      const token = config.tokenCipher.decrypt(dataset.encryptedAccessToken)
       const accepted = resultSchema.parse(
         await graph(dataset.datasetId + '/events', token, {}, body),
       )
@@ -379,6 +441,7 @@ export async function processConversion(eventId: string, now = new Date()) {
             { tokenInvalidAt: now },
             { session },
           )
+          if (!connection) return
           const target = { workspaceId, _id: String(connection._id) }
           await saveMetaHealth(target, 'invalid', connection.tokenExpiresAt ?? null, now, session)
           await MetaConnection.updateOne(target, { conversionTokenInvalidAt: now }, { session })
@@ -398,18 +461,27 @@ export async function processConversion(eventId: string, now = new Date()) {
   }
 }
 
-export async function drainConversions() {
-  if (!metaConfig.configured) return
-  const events = await LeadEvent.find(dueConversions())
+async function drainConversionType(type: string) {
+  const events = await LeadEvent.find(dueConversions(new Date(), type))
     .select('_id')
     .sort('occurredAt _id')
     .limit(100)
   for (const event of events) {
     const eventId = String(event._id)
     try {
-      await processConversion(eventId)
+      await processConversion(eventId, new Date(), type)
     } catch {
       log.warn({ eventId }, 'Could not process queued Meta CRM event')
     }
   }
+}
+
+export async function drainConversions() {
+  if (!metaConfig.configured) return
+  await drainConversionType(conversionType)
+}
+
+export async function drainSheetFeedback() {
+  if (!sheetFeedbackConfig.configured) return
+  await drainConversionType(sheetConversionType)
 }

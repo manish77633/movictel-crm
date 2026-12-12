@@ -11,10 +11,10 @@ import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
 import { syncDueSheets } from './sheet-sources.js'
 import { checkDueMetaTokens } from './meta-health.js'
-import { drainConversions } from './meta-conversions.js'
+import { drainConversions, drainSheetFeedback } from './meta-conversions.js'
 import { drainMetaEvents } from './incoming.js'
 import { syncDueMetaForms } from './meta-poll.js'
-import { metaConfig } from './meta-config.js'
+import { metaConfig, sheetFeedbackConfig } from './meta-config.js'
 
 required('ACCESS_SECRET')
 await connectDatabase(models)
@@ -119,6 +119,18 @@ function pollMetaIntake() {
 const metaIntakeTimer = setInterval(pollMetaIntake, 5_000)
 metaIntakeTimer.unref()
 pollMetaIntake()
+let sheetFeedbackRun: Promise<void> | undefined
+function pollSheetFeedback() {
+  if (sheetFeedbackRun || !sheetFeedbackConfig.configured) return
+  sheetFeedbackRun = drainSheetFeedback()
+    .catch(() => log.warn('Could not run Google Sheets Meta feedback.'))
+    .finally(() => {
+      sheetFeedbackRun = undefined
+    })
+}
+const sheetFeedbackTimer = setInterval(pollSheetFeedback, 5_000)
+sheetFeedbackTimer.unref()
+pollSheetFeedback()
 let digestRun: Promise<void> | undefined
 let newDigestReady = false
 function notifyDigestReady() {
@@ -155,6 +167,7 @@ async function shutdown() {
   clearInterval(sheetTimer)
   clearInterval(metaHealthTimer)
   clearInterval(metaIntakeTimer)
+  clearInterval(sheetFeedbackTimer)
   clearInterval(digestTimer)
   registerLeadDigestDispatcher()
   newDigestReady = false
@@ -164,6 +177,7 @@ async function shutdown() {
   await sheetSync
   await metaHealthRun
   await metaIntakeRun
+  await sheetFeedbackRun
   await disconnectDatabase()
 }
 process.once('SIGINT', () => void shutdown())

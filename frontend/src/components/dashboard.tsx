@@ -1,6 +1,7 @@
 'use client'
 import { useId } from 'react'
-import { SiFacebook, SiGooglesheets, SiInstagram, SiMeta } from 'react-icons/si'
+import { GoogleSheetsIcon } from './google-sheets-icon'
+import { SiFacebook, SiInstagram, SiMeta } from 'react-icons/si'
 import {
   AreaChart,
   Area,
@@ -92,7 +93,11 @@ export function Source({ name }: { name: string }) {
   const Icon = brand?.icon ?? CircleDot
   return (
     <span className="source">
-      <Icon size={14} aria-hidden="true" style={brand && { color: brand.color }} />
+      {name === 'Google Sheets' ? (
+        <GoogleSheetsIcon size={16} />
+      ) : (
+        <Icon size={14} aria-hidden="true" style={brand && { color: brand.color }} />
+      )}
       {name}
     </span>
   )
@@ -101,7 +106,6 @@ const sourceBrands: Record<string, { icon: typeof SiFacebook; color: string } | 
   Facebook: { icon: SiFacebook, color: '#0866ff' },
   Instagram: { icon: SiInstagram, color: '#c13584' },
   'Meta Lead Ads': { icon: SiMeta, color: '#0866ff' },
-  'Google Sheets': { icon: SiGooglesheets, color: '#188038' },
 }
 export function ContactLinks({ phone }: { phone?: string }) {
   const number = phone?.replace(/[\s().-]/g, '').replace(/^00/, '+')
@@ -143,7 +147,7 @@ export function LeadRowHeading({
         <strong>{row.name}</strong>
         <small>{row.company || row.email || 'Individual'}</small>
       </span>
-      <Status value={row.status} />
+      <Status value={row.locked ? 'Locked' : row.status} />
       {onOpen && <ChevronRight size={17} aria-hidden="true" />}
     </>
   )
@@ -251,7 +255,7 @@ export function LeadTable({
                   )}
                 </dl>
                 <div className="mobile-lead-actions">
-                  {onFollowUp && (
+                  {onFollowUp && !row.locked && (
                     <button
                       type="button"
                       className="button"
@@ -261,7 +265,7 @@ export function LeadTable({
                       <CalendarPlus size={15} /> Follow-up
                     </button>
                   )}
-                  {onEdit && (
+                  {onEdit && !row.locked && (
                     <button
                       type="button"
                       className="button"
@@ -343,7 +347,7 @@ export function LeadTable({
                   </td>
                 )}
                 <td>
-                  <Status value={row.status} />
+                  <Status value={row.locked ? 'Locked' : row.status} />
                 </td>
                 {assignees && <td>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</td>}
                 <td>
@@ -351,13 +355,15 @@ export function LeadTable({
                 </td>
                 {onFollowUp && (
                   <td>
-                    <button
-                      className="button"
-                      onClick={() => onFollowUp(row._id)}
-                      aria-label={'Schedule follow-up for ' + row.name}
-                    >
-                      <CalendarPlus size={15} /> Follow-up
-                    </button>
+                    {!row.locked && (
+                      <button
+                        className="button"
+                        onClick={() => onFollowUp(row._id)}
+                        aria-label={'Schedule follow-up for ' + row.name}
+                      >
+                        <CalendarPlus size={15} /> Follow-up
+                      </button>
+                    )}
                   </td>
                 )}
               </tr>

@@ -17,6 +17,8 @@ import {
   Search,
   Trash2,
   UserPlus,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react'
 import { Dialog, Empty } from './crm-forms'
@@ -95,6 +97,8 @@ export function NotificationInbox({
   markAll,
   remove,
   emailSettings,
+  soundEnabled,
+  toggleSound,
   mobileNavigation,
 }: {
   data?: NotificationPage
@@ -111,6 +115,8 @@ export function NotificationInbox({
   markAll: () => void
   remove: (ids: string[]) => Promise<void>
   emailSettings?: () => void
+  soundEnabled: boolean
+  toggleSound?: () => void
   mobileNavigation: ReactNode
 }) {
   const [expanded, setExpanded] = useState(false)
@@ -242,6 +248,18 @@ export function NotificationInbox({
                   onClick={() => setMobilePanel(mobilePanel === 'manage' ? null : 'manage')}
                 >
                   <MoreVertical size={19} />
+                </button>
+              )}
+              {toggleSound && (
+                <button
+                  type="button"
+                  className="button notification-icon-button"
+                  aria-label="New lead notification sound"
+                  aria-pressed={soundEnabled}
+                  title={soundEnabled ? 'Mute new lead sounds' : 'Enable new lead sounds'}
+                  onClick={toggleSound}
+                >
+                  {soundEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
                 </button>
               )}
               <button

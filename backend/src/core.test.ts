@@ -22,6 +22,7 @@ import {
   Integration,
   Message,
   WebhookEvent,
+  Workspace,
 } from './models.js'
 import { canApplyStatus, normalizeLead, processEvent } from './incoming.js'
 import {
@@ -35,9 +36,43 @@ import {
 import { variablesIn } from './messaging.js'
 import { deliver } from './worker.js'
 import { prepareSheetConnections, syncDueSheets } from './sheet-sources.js'
-import { parseSheetRows } from './google-sheets.js'
+import { parseSheetRows, sheetAnswerFields } from './google-sheets.js'
 import { leadDigestContent } from './lead-digest-email.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
+import { batchProgress } from './runtime.js'
+
+test('advances the client lead queue only after the whole current batch is updated', () => {
+  const rows = Array.from({ length: 42 }, (_, index) => ({
+    _id: String(index + 1),
+    status: 'New',
+    statusUpdatedAt: undefined as Date | undefined,
+  }))
+  assert.deepEqual(batchProgress(rows).counts, { pending: 20, updated: 0, locked: 22 })
+  for (const lead of rows.slice(0, 19)) lead.status = 'Interested'
+  assert.deepEqual(batchProgress(rows).counts, { pending: 1, updated: 19, locked: 22 })
+  assert.ok(batchProgress(rows).lockedIds.has('21'))
+  rows[19].statusUpdatedAt = new Date()
+  assert.deepEqual(batchProgress(rows).counts, { pending: 20, updated: 20, locked: 2 })
+  assert.ok(!batchProgress(rows).lockedIds.has('21'))
+  assert.ok(batchProgress(rows).lockedIds.has('41'))
+  for (const lead of rows.slice(20, 40)) lead.status = 'Lost'
+  assert.deepEqual(batchProgress(rows).counts, { pending: 2, updated: 40, locked: 0 })
+})
+
+test('keeps Sheet form answers and hides Meta export metadata from clients', () => {
+  const answer = { label: 'Preferred location', value: 'South' }
+  assert.deepEqual(
+    sheetAnswerFields([
+      { label: 'id', value: 'l:10000000000000009' },
+      { label: ' Campaign ID ', value: 'c:10000000000000007' },
+      { label: 'Ad Set ID', value: 'as:10000000000000008' },
+      { label: 'platform', value: 'fb' },
+      { label: 'Full name', value: 'Sheet test lead' },
+      answer,
+    ]),
+    [answer],
+  )
+})
 
 test('reads the calendar date shown on the lead row using the sheet locale', () => {
   const values = [
@@ -455,13 +490,14 @@ test(
           assert.match(decodeURIComponent(url.pathname), /\/values\/'(Leads|Second tab)'$/)
           return Response.json({
             values: [
-              ['id', 'full_name', 'phone_number', 'Preferred location', 'Created time'],
+              ['id', 'full_name', 'phone_number', 'Preferred location', 'Created time', 'campaign_id'],
               [
                 'l:10000000000000009',
                 sheetName,
                 'p:+1 (202) 555-0123',
                 'South',
                 '21/11/2024 23:31:00',
+                'c:10000000000000007',
               ],
               ...(appended && url.pathname.includes('/synthetic-sheet/')
                 ? [['new-lead', 'New sheet row', '+12025550125', 'North']]
@@ -535,6 +571,12 @@ test(
         const { rows } = await result.json()
         assert.equal(rows.length, 1)
         assert.equal(rows[0].phone, '+12025550123')
+        assert.equal(rows[0].externalId, undefined)
+        assert.equal(rows[0].sheetMetaLeadId, undefined)
+        const importedSheetLead = await Lead.findById(rows[0]._id)
+        assert.equal(importedSheetLead?.sheetMetaLeadId, '10000000000000009')
+        assert.equal(importedSheetLead?.metaLeadId, undefined)
+        assert.equal(importedSheetLead?.sheetFeedbackConsent, undefined)
         const historical = await request(
           '/dashboard/overview?source=Google%20Sheets&from=2024-11-21T00:00:00.000Z&to=2024-11-21T23:59:59.999Z',
           client,
@@ -550,12 +592,25 @@ test(
         const allReport = await allDates.json()
         assert.deepEqual(allReport.dates, [{ _id: '2024-11-21', count: 1 }])
         assert.equal(allReport.recent.length, 1)
+        assert.equal(allReport.recent[0].sheetMetaLeadId, undefined)
         const settings = await (await request(sheets, first)).json()
         assert.equal(settings.connections[0].url, sheetLink.url)
         const path = '/leads/' + rows[0]._id
-        for (const member of [client, first]) {
-          assert.equal((await request(path, member)).status, 200)
-        }
+        const clientDetail = await request(path, client)
+        assert.equal(clientDetail.status, 200)
+        const clientLead = (await clientDetail.json()).row
+        assert.equal(clientLead.phone, '+12025550123')
+        assert.equal(clientLead.externalId, undefined)
+        assert.equal(clientLead.sheetMetaLeadId, undefined)
+        assert.deepEqual(clientLead.sheetFields, [{ label: 'Preferred location', value: 'South' }])
+        const adminDetail = await request(path, first)
+        assert.equal(adminDetail.status, 200)
+        const adminLead = (await adminDetail.json()).row
+        assert.equal(adminLead.sheetMetaLeadId, '10000000000000009')
+        assert.ok(adminLead.sheetFields.some(({ label }: { label: string }) => label === 'id'))
+        assert.ok(
+          adminLead.sheetFields.some(({ label }: { label: string }) => label === 'campaign_id'),
+        )
         assert.equal((await request(path, second)).status, 404)
         assert.equal(
           (
@@ -568,16 +623,16 @@ test(
           ).status,
           403,
         )
-        assert.equal(
-          (
-            await request(path + '/status', {
-              ...client,
-              method: 'PATCH',
-              body: { status: 'Interested' },
-            })
-          ).status,
-          200,
-        )
+        const changed = await request(path + '/status', {
+          ...client,
+          method: 'PATCH',
+          body: { status: 'Interested' },
+        })
+        assert.equal(changed.status, 200)
+        const changedLead = await changed.json()
+        assert.equal(changedLead.status, 'Interested')
+        assert.equal(changedLead.sheetMetaLeadId, undefined)
+        assert.deepEqual(changedLead.sheetFields, clientLead.sheetFields)
         assert.equal(
           (
             await request(path + '/notes', {
@@ -637,6 +692,22 @@ test(
           await request('/dashboard/overview?allDates=1&campaignSheetId=' + list[1]._id, client)
         ).json()
         assert.equal(duplicate.recent[0].campaignSheetName, 'Second campaign')
+        const initialAlert = await (
+          await request('/notifications?category=new-leads', client)
+        ).json()
+        assert.equal(
+          initialAlert.rows.filter(
+            (alert: { leadId?: string }) => alert.leadId === duplicate.recent[0]._id,
+          ).length,
+          1,
+        )
+        const initialDigest = await LeadDigest.findOne({
+          workspaceId: first.workspace,
+          userId: client.userId,
+          leadIds: duplicate.recent[0]._id,
+          status: 'pending',
+        })
+        assert.ok(initialDigest?.availableAt && initialDigest.availableAt <= new Date())
         assert.deepEqual(duplicate.dates, [{ _id: '2024-11-21', count: 1 }])
         assert.ok(list.every((entry: { spreadsheetId?: string }) => !entry.spreadsheetId))
         assert.equal((await (await request('/campaign-sheets', second)).json()).length, 0)
@@ -1523,6 +1594,54 @@ test(
       assert.ok(statusEvent)
       await processEvent(String(statusEvent._id))
       assert.equal((await Message.findById(sent._id))?.status, 'read')
+
+      await t.test('client batch locks protect lead details until the first 20 are updated', async () => {
+        const workspace = String((await Workspace.create({ name: 'Lead batches' }))._id)
+        const clientMember = await Member.create({ workspaceId: workspace, userId: third.userId, role: 'client' })
+        await Member.create({ workspaceId: workspace, userId: first.userId, role: 'owner' })
+        const clientSession = { ...third, workspace }
+        const adminSession = { ...first, workspace }
+        const leads = await Lead.insertMany(
+          Array.from({ length: 42 }, (_, index) => ({
+            workspaceId: workspace,
+            name: 'Batch lead ' + (index + 1),
+            email: 'lead-' + index + '@example.test',
+            source: 'Google Sheets',
+            status: 'New',
+            createdAt: new Date(Date.UTC(2025, 0, 1, 0, index)),
+            sheetFields: [{ label: 'Preferred location', value: 'South' }],
+          })),
+        )
+        const next = '/leads/' + leads[20].id
+        const list = await (await request('/leads?limit=100', clientSession)).json()
+        assert.deepEqual(list.progress, { pending: 20, updated: 0, locked: 22 })
+        assert.equal(list.rows.filter((row: { locked?: boolean }) => row.locked).length, 22)
+        assert.ok(!JSON.stringify(list).includes('lead-20@example.test'))
+        assert.equal((await request(next, clientSession)).status, 423)
+        assert.equal((await request(next, adminSession)).status, 200)
+        assert.equal(
+          (await request(next + '/status', {
+            ...clientSession, method: 'PATCH', body: { status: 'Interested' },
+          })).status,
+          423,
+        )
+        const exportBefore = await (await request('/leads/export', clientSession)).text()
+        assert.ok(!exportBefore.includes('lead-20@example.test'))
+        for (const lead of leads.slice(0, 20)) {
+          assert.equal(
+            (await request('/leads/' + lead.id + '/status', {
+              ...clientSession, method: 'PATCH', body: { status: 'Contacted' },
+            })).status,
+            200,
+          )
+        }
+        const detail = await (await request(next, clientSession)).json()
+        assert.equal(detail.row.email, 'lead-20@example.test')
+        assert.deepEqual(detail.row.sheetFields, [{ label: 'Preferred location', value: 'South' }])
+        assert.equal((await request('/leads/' + leads[40].id, clientSession)).status, 423)
+        const progress = await (await request('/team/lead-progress', adminSession)).json()
+        assert.deepEqual(progress[clientMember.id], { pending: 20, updated: 20, locked: 2 })
+      })
 
       await t.test('Legacy Meta integration responses omit provider credentials', async () => {
         process.env.META_APP_ID ||= '123'

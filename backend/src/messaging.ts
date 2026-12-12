@@ -12,7 +12,8 @@ import {
 } from './models.js'
 import { env } from './config.js'
 import { graph, graphList } from './graph.js'
-import { failure, leadFilter, manager, publish, visibleLead } from './runtime.js'
+import { clientLeadProgress, failure, leadFilter, manager, publish, visibleLead } from './runtime.js'
+import { leadResponse } from './lead-response.js'
 import { messagingError, unseal } from './security.js'
 import { automation, id, providerId, template } from './validation.js'
 
@@ -60,10 +61,13 @@ conversations.get('/', async (req, res) => {
     ...leadFilter(req),
     ...(filter === 'Assigned to me' && { assignedTo: req.userId }),
   }
-  const allowed = await Lead.distinct('_id', leadAccess)
+  const progress = await clientLeadProgress(req)
+  const allowed = (await Lead.distinct('_id', leadAccess))
+    .map(String)
+    .filter((id) => !progress?.lockedIds.has(id))
   const rows = await Conversation.find({
     workspaceId: req.workspaceId,
-    leadId: { $in: allowed.map(String) },
+    leadId: { $in: allowed },
     ...(filter === 'Unread' && { unread: { $gt: 0 } }),
     ...(filter === 'Open' && { status: 'open' }),
     ...(filter === 'Resolved' && { status: 'resolved' }),
@@ -76,7 +80,10 @@ conversations.get('/', async (req, res) => {
     _id: { $in: rows.map((row) => row.leadId) },
   }).lean()
   res.json(
-    rows.map((row) => ({ ...row, lead: leads.find((lead) => String(lead._id) === row.leadId) })),
+    rows.map((row) => {
+      const lead = leads.find((lead) => String(lead._id) === row.leadId)
+      return { ...row, lead: lead && leadResponse(req, lead) }
+    }),
   )
 })
 conversations.post('/', async (req, res) => {
@@ -87,7 +94,7 @@ conversations.post('/', async (req, res) => {
 })
 conversations.get('/:id', async (req, res) => {
   const { row, lead } = await allowedChat(req)
-  res.json({ ...row.toObject(), lead })
+  res.json({ ...row.toObject(), lead: leadResponse(req, lead.toObject()) })
 })
 conversations.patch('/:id', async (req, res) => {
   const { row } = await allowedChat(req)
