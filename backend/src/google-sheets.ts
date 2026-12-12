@@ -52,11 +52,11 @@ const headerKey = (value: string) =>
   value
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '_')
     .replace(/^_|_$/g, '')
 
-const sheetMetadataHeaders = new Set([
-  ...Object.values(aliases).flat(),
+const privateSheetHeaders = new Set([
+  ...aliases.externalId,
   ...dateHeaders,
   'ad_id',
   'ad_name',
@@ -65,13 +65,11 @@ const sheetMetadataHeaders = new Set([
   'ad_set_id',
   'ad_set_name',
   'campaign_id',
+  ...aliases.campaign,
   'form_id',
   'form_name',
   'page_id',
   'page_name',
-  'is_organic',
-  'platform',
-  'lead_status',
 ])
 
 export function sheetAnswerFields(fields: unknown[]) {
@@ -85,8 +83,9 @@ export function sheetAnswerFields(fields: unknown[]) {
       typeof field.value !== 'string'
     )
       return []
-    const key = headerKey(field.label)
-    return key && !sheetMetadataHeaders.has(key) ? [{ label: field.label, value: field.value }] : []
+    return field.label.trim() && !privateSheetHeaders.has(headerKey(field.label))
+      ? [{ label: field.label, value: field.value }]
+      : []
   })
 }
 

@@ -51,6 +51,7 @@ export function leadResponse(
     }
   return {
     ...Object.fromEntries(Object.entries(row).filter(([key]) => clientLeadKeys.has(key))),
+    ...(row.source === 'Google Sheets' && { campaign: undefined }),
     ...(row.source === 'Google Sheets' && row.sheetFields && {
       sheetFields: sheetAnswerFields(row.sheetFields),
     }),

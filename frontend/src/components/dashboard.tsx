@@ -20,6 +20,7 @@ import {
   ChartNoAxesCombined,
   ChevronRight,
   CircleDot,
+  Mail,
   MessageCircle,
   Phone,
   Pencil,
@@ -49,8 +50,17 @@ const leadDateTime = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata',
   timeZoneName: 'short',
 })
-export function LeadTimestamp({ lead }: { lead: Lead }) {
+const compactLeadDate = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'Asia/Kolkata',
+})
+export function LeadTimestamp({ lead, dateOnly = false }: { lead: Lead; dateOnly?: boolean }) {
   const { leadReceivedOn, sheetReceivedTime, receivedAt, createdAt } = lead
+  if (dateOnly) {
+    const date = leadReceivedOn || receivedAt || createdAt
+    return <time dateTime={date}>{compactLeadDate.format(new Date(date))}</time>
+  }
   if (leadReceivedOn) {
     return (
       <span className="lead-timestamp">
@@ -108,24 +118,51 @@ const sourceBrands: Record<string, { icon: typeof SiFacebook; color: string } | 
   Instagram: { icon: SiInstagram, color: '#c13584' },
   'Meta Lead Ads': { icon: SiMeta, color: '#0866ff' },
 }
-export function ContactLinks({ phone }: { phone?: string }) {
-  const number = phone?.replace(/[\s().-]/g, '').replace(/^00/, '+')
-  if (!number || !/^\+?[0-9]{7,15}$/.test(number)) return null
+export function ContactLinks({
+  phone,
+  whatsapp,
+  email,
+}: {
+  phone?: string
+  whatsapp?: string
+  email?: string
+}) {
+  const normalizeNumber = (value?: string) =>
+    value?.trim().replace(/^p:/i, '').replace(/[\s().-]/g, '').replace(/^00/, '+') ?? ''
+  const number = normalizeNumber(phone)
+  const whatsappNumber = normalizeNumber(whatsapp || phone)
+  const address = email?.trim() ?? ''
+  const canCall = /^\+?[0-9]{7,15}$/.test(number)
+  const canWhatsApp = /^\+[1-9][0-9]{7,14}$/.test(whatsappNumber)
+  const canEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)
+  if (!canCall && !canWhatsApp && !canEmail) return null
   return (
     <span className="lead-contact-actions">
-      <a className="icon-button" href={'tel:' + number} title="Call lead" aria-label="Call lead">
-        <Phone size={16} />
-      </a>
-      {/^\+[1-9][0-9]{7,14}$/.test(number) && (
+      {canCall && (
+        <a className="icon-button" href={'tel:' + number} title="Call lead" aria-label="Call lead">
+          <Phone size={16} />
+        </a>
+      )}
+      {canWhatsApp && (
         <a
           className="icon-button whatsapp-link"
-          href={'https://wa.me/' + number.slice(1)}
+          href={'https://wa.me/' + whatsappNumber.slice(1)}
           target="_blank"
           rel="noopener noreferrer"
           title="Open WhatsApp"
           aria-label="Open WhatsApp"
         >
           <MessageCircle size={17} />
+        </a>
+      )}
+      {canEmail && (
+        <a
+          className="icon-button"
+          href={'mailto:' + encodeURIComponent(address).replace('%40', '@')}
+          title="Email lead"
+          aria-label="Email lead"
+        >
+          <Mail size={16} />
         </a>
       )}
     </span>
@@ -170,6 +207,7 @@ export function LeadTable({
   rows,
   onOpen,
   preview = false,
+  dateOnly = false,
   selection,
   onSelect,
   assignees,
@@ -179,6 +217,7 @@ export function LeadTable({
   rows: Lead[]
   onOpen?: (id: string) => void
   preview?: boolean
+  dateOnly?: boolean
   selection?: string[]
   onSelect?: (id: string) => void
   assignees?: Record<string, string>
@@ -241,7 +280,7 @@ export function LeadTable({
                   <div>
                     <dt>Lead received</dt>
                     <dd>
-                      <LeadTimestamp lead={row} />
+                      <LeadTimestamp lead={row} dateOnly={dateOnly} />
                     </dd>
                   </div>
                   {row.updatedAt && (
@@ -249,7 +288,9 @@ export function LeadTable({
                       <dt>Last modified</dt>
                       <dd>
                         <time dateTime={row.updatedAt}>
-                          {leadDateTime.format(new Date(row.updatedAt))}
+                          {dateOnly
+                            ? compactLeadDate.format(new Date(row.updatedAt))
+                            : leadDateTime.format(new Date(row.updatedAt))}
                         </time>
                       </dd>
                     </div>
@@ -352,7 +393,7 @@ export function LeadTable({
                 </td>
                 {assignees && <td>{row.contactedAt ? shortDate(row.contactedAt) : '—'}</td>}
                 <td>
-                  <LeadTimestamp lead={row} />
+                  <LeadTimestamp lead={row} dateOnly={dateOnly} />
                 </td>
                 {onFollowUp && (
                   <td>

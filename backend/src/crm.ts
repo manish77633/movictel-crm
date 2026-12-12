@@ -160,7 +160,8 @@ crm.get('/leads/export', async (req, res) => {
             row.email,
             row.company,
             row.source,
-            row.campaignSheetName || row.campaign,
+            row.campaignSheetName ||
+              (req.role === 'client' && row.source === 'Google Sheets' ? undefined : row.campaign),
             row.status,
           ]
             .map(csv)
@@ -473,7 +474,17 @@ crm.get(['/dashboard/overview', '/dashboard/analytics'], async (req, res) => {
           sources: [{ $group: { _id: '$source', count: { $sum: 1 } } }],
           campaigns: [
             {
-              $group: { _id: { $ifNull: ['$campaignSheetName', '$campaign'] }, count: { $sum: 1 } },
+              $group: {
+                _id: {
+                  $ifNull: [
+                    '$campaignSheetName',
+                    req.role === 'client'
+                      ? { $cond: [{ $eq: ['$source', sheetSource] }, null, '$campaign'] }
+                      : '$campaign',
+                  ],
+                },
+                count: { $sum: 1 },
+              },
             },
           ],
           forms: [{ $group: { _id: '$formId', count: { $sum: 1 } } }],

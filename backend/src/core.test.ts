@@ -61,16 +61,24 @@ test('advances the client lead queue only after the whole current batch is updat
 
 test('keeps Sheet form answers and hides Meta export metadata from clients', () => {
   const answer = { label: 'Preferred location', value: 'South' }
+  const hindiAnswer = { label: 'आपकी_प्रॉपर्टी_कहां_स्थित_है?', value: 'अन्य_शहर' }
+  const platform = { label: 'platform', value: 'fb' }
+  const fullName = { label: 'Full name', value: 'Sheet test lead' }
+  const whatsapp = { label: 'whatsapp_number', value: '+12025550123' }
   assert.deepEqual(
     sheetAnswerFields([
       { label: 'id', value: 'l:10000000000000009' },
       { label: ' Campaign ID ', value: 'c:10000000000000007' },
       { label: 'Ad Set ID', value: 'as:10000000000000008' },
-      { label: 'platform', value: 'fb' },
-      { label: 'Full name', value: 'Sheet test lead' },
+      { label: 'Campaign name', value: 'Internal Meta campaign' },
+      { label: 'Created time', value: '2024-11-21T23:31:00-05:00' },
+      platform,
+      fullName,
+      whatsapp,
       answer,
+      hindiAnswer,
     ]),
-    [answer],
+    [platform, fullName, whatsapp, answer, hindiAnswer],
   )
 })
 
@@ -602,7 +610,11 @@ test(
         assert.equal(clientLead.phone, '+12025550123')
         assert.equal(clientLead.externalId, undefined)
         assert.equal(clientLead.sheetMetaLeadId, undefined)
-        assert.deepEqual(clientLead.sheetFields, [{ label: 'Preferred location', value: 'South' }])
+        assert.deepEqual(clientLead.sheetFields.map((field: { label: string }) => field.label), [
+          'full_name',
+          'phone_number',
+          'Preferred location',
+        ])
         const adminDetail = await request(path, first)
         assert.equal(adminDetail.status, 200)
         const adminLead = (await adminDetail.json()).row

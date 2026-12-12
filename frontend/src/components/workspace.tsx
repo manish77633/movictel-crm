@@ -517,6 +517,18 @@ function WorkspaceContent() {
     Boolean(canUseTeam && workspace?.teamMember && view === 'Settings'),
   )
   const row = demo ? data.leads.find((lead) => lead._id === selectedLead) : detailsQuery.data?.row
+  const importedPlatform = row?.sheetFields
+    ?.find(({ label }) => label.trim().toLowerCase() === 'platform')
+    ?.value.trim().toLowerCase()
+  const leadSource =
+    row?.source === 'Google Sheets' && (importedPlatform === 'fb' || importedPlatform === 'facebook')
+      ? 'Facebook'
+      : row?.source === 'Google Sheets' && (importedPlatform === 'ig' || importedPlatform === 'instagram')
+        ? 'Instagram'
+        : row?.source
+  const leadWhatsApp = row?.sheetFields?.find(({ label }) =>
+    /^whatsapp(?:[\s_-]*number)?$/i.test(label.trim()),
+  )?.value
   const details =
     demo && row
       ? {
@@ -1390,6 +1402,7 @@ function WorkspaceContent() {
                   )}
                   <LeadTable
                     rows={leads}
+                    dateOnly={workspace?.role === 'client'}
                     onOpen={open}
                     onFollowUp={
                       canEdit
@@ -2007,7 +2020,7 @@ function WorkspaceContent() {
                 </div>
                 {canEdit && (
                   <div className="toolbar lead-profile-actions">
-                    <ContactLinks phone={row.phone} />
+                    <ContactLinks phone={row.phone} whatsapp={leadWhatsApp} email={row.email} />
                     <button className="button" onClick={() => setDialog('edit')}>
                       <Pencil className="lead-profile-action-icon" size={16} aria-hidden="true" />{' '}
                       Edit lead
@@ -2034,13 +2047,13 @@ function WorkspaceContent() {
                   <div>
                     <dt>Lead received</dt>
                     <dd>
-                      <LeadTimestamp lead={row} />
+                      <LeadTimestamp lead={row} dateOnly />
                     </dd>
                   </div>
                   <div>
                     <dt>Source</dt>
                     <dd>
-                      <Source name={row.source} />
+                      <Source name={leadSource || row.source} />
                     </dd>
                   </div>
                   {(row.campaignSheetName || row.campaign) && (
@@ -2064,7 +2077,7 @@ function WorkspaceContent() {
                     <dl className="lead-sheet-fields">
                       {row.sheetFields.map(({ label, value }, index) => (
                         <div key={index}>
-                          <dt>{label}</dt>
+                          <dt>{workspace?.role === 'client' ? label.replaceAll('_', ' ') : label}</dt>
                           <dd>{value}</dd>
                         </div>
                       ))}
