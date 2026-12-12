@@ -437,7 +437,23 @@ test(
           assert.equal((await move(a._id, 'Interested')).status, 200)
           assert.equal((await sheetEvents(a._id))[0]?.errorClass, 'consent_not_granted')
           assert.equal((await allowFeedback(a._id)).status, 200)
-          assert.equal((await allowFeedback(b._id)).status, 200)
+          assert.equal(
+            (await request(second, owner, 'PUT', {
+              datasetId: '880',
+              authorizeCampaignFeedback: true,
+            })).status,
+            200,
+          )
+          assert.equal((await (await request(second)).json()).campaignFeedbackAuthorized, true)
+          const optedOut = await sheetLead(String(campaign2._id))
+          assert.equal(
+            (await request('/leads/' + optedOut.id, owner, 'PATCH', {
+              sheetFeedbackConsent: 'opted_out',
+              status: 'Interested',
+            })).status,
+            200,
+          )
+          assert.equal((await sheetEvents(optedOut._id))[0]?.errorClass, 'consent_not_granted')
           assert.equal((await move(a._id, 'Converted')).status, 200)
           assert.equal((await move(b._id, 'Interested')).status, 200)
           const sentBefore = calls.length

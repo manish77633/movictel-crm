@@ -261,6 +261,7 @@ const feedbackPath = '/:id/meta-feedback'
 const feedbackInput = z
   .object({
     datasetId: providerId,
+    authorizeCampaignFeedback: z.boolean().optional(),
     accessToken: z
       .string()
       .trim()
@@ -286,6 +287,7 @@ sheetSources.get(feedbackPath, async (req, res) => {
   res.json({
     datasetId: active?.datasetId,
     tokenExpired: Boolean(active?.tokenInvalidAt),
+    ...(campaign.feedbackAuthorizedAt && { campaignFeedbackAuthorized: true }),
     datasets: datasets.map(({ datasetId }) => datasetId),
   })
 })
@@ -296,11 +298,14 @@ sheetSources.put(feedbackPath, async (req, res) => {
   const { tokenCipher } = sheetFeedbackConfig
   const workspaceId = req.workspaceId
   const campaignId = id.parse(req.params.id)
-  const { datasetId, accessToken } = feedbackInput.parse(req.body)
+  const { datasetId, accessToken, authorizeCampaignFeedback } = feedbackInput.parse(req.body)
   // CAPI write tokens can send events without access to read dataset metadata.
   await transaction(async (session) => {
     const campaign = { workspaceId, _id: campaignId, ...sheetsOnly }
-    if (!(await SheetConnection.exists(campaign).session(session)))
+    const current = await SheetConnection.findOne(campaign)
+      .select('feedbackDatasetRecordId feedbackAuthorizedAt')
+      .session(session)
+    if (!current)
       return failure(404, 'Campaign sheet not found.')
     const scope = { ...sheetFeedbackDatasetScope(workspaceId), datasetId }
     const dataset = accessToken
@@ -319,7 +324,22 @@ sheetSources.put(feedbackPath, async (req, res) => {
         }).session(session)
     if (!dataset) return failure(400, 'Enter a valid Events Manager access token for this dataset.')
     const feedbackDatasetRecordId = String(dataset._id)
-    await SheetConnection.updateOne(campaign, { feedbackDatasetRecordId }, { session })
+    const clearAuthorization =
+      authorizeCampaignFeedback !== true &&
+      (authorizeCampaignFeedback === false || current.feedbackDatasetRecordId !== feedbackDatasetRecordId)
+    await SheetConnection.updateOne(
+      campaign,
+      {
+        $set: {
+          feedbackDatasetRecordId,
+          ...(authorizeCampaignFeedback === true && {
+            feedbackAuthorizedAt: current.feedbackAuthorizedAt ?? new Date(),
+          }),
+        },
+        ...(clearAuthorization && { $unset: { feedbackAuthorizedAt: 1 } }),
+      },
+      { session },
+    )
     if (accessToken)
       await LeadEvent.updateMany(
         {
@@ -344,7 +364,7 @@ sheetSources.delete(feedbackPath, async (req, res) => {
       _id: id.parse(req.params.id),
       ...sheetsOnly,
     },
-    { $unset: { feedbackDatasetRecordId: 1 } },
+    { $unset: { feedbackDatasetRecordId: 1, feedbackAuthorizedAt: 1 } },
   )
   if (!result.matchedCount) return failure(404, 'Campaign sheet not found.')
   publish(req.workspaceId)
@@ -563,6 +583,7 @@ sheetSources.patch('/:id', async (req, res) => {
           leaseUntil: 1,
           tabSelections: 1,
           feedbackDatasetRecordId: 1,
+          feedbackAuthorizedAt: 1,
         },
       },
       { new: true, session },

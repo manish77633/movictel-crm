@@ -413,6 +413,7 @@ function SheetMetaFeedback({
   const settings = useApi<{
     datasetId?: string
     tokenExpired: boolean
+    campaignFeedbackAuthorized?: boolean
     datasets: string[]
   }>(scope, endpoint)
   return (
@@ -426,16 +427,19 @@ function SheetMetaFeedback({
       {settings.data && (
         <>
           <p>
-            Send Interested and Converted stage changes for Sheet leads with an original Meta Lead
-            ID and recorded feedback consent.
+            Send Interested and Converted stage changes for Sheet leads with an original Meta Lead ID.
           </p>
           {settings.data.tokenExpired && (
             <p className="error">Replace the expired dataset token.</p>
           )}
           <ActionForm
             label="Save dataset"
-            onSave={async ({ datasetId, accessToken }) => {
-              await api(endpoint, scope, 'PUT', { datasetId, ...(accessToken && { accessToken }) })
+            onSave={async ({ datasetId, accessToken, authorizeCampaignFeedback }) => {
+              await api(endpoint, scope, 'PUT', {
+                datasetId,
+                ...(accessToken && { accessToken }),
+                authorizeCampaignFeedback: authorizeCampaignFeedback === 'on',
+              })
               await settings.refetch()
               close()
             }}
@@ -464,6 +468,19 @@ function SheetMetaFeedback({
                 autoComplete="new-password"
               />
             </label>
+            <label>
+              <input
+                type="checkbox"
+                name="authorizeCampaignFeedback"
+                defaultChecked={settings.data.campaignFeedbackAuthorized}
+              />
+              I confirm we have permission to share eligible leads’ CRM outcomes with Meta for this
+              campaign.
+            </label>
+            <small>
+              With campaign authorization, the team only needs to update lead statuses. Opt-outs
+              still apply.
+            </small>
             <p>Meta validates the token when the first feedback event is sent.</p>
           </ActionForm>
           {settings.data.datasetId && (

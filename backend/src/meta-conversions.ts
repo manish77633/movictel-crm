@@ -31,7 +31,7 @@ export function sheetFeedbackDatasetScope(workspaceId: string) {
 
 function sheetFeedbackCampaign(workspaceId: string, campaignId: string) {
   return SheetConnection.findOne({ workspaceId, _id: campaignId, kind: { $ne: 'meta' } }).select(
-    'feedbackDatasetRecordId',
+    'feedbackDatasetRecordId feedbackAuthorizedAt',
   )
 }
 const day = 86_400_000
@@ -132,6 +132,17 @@ type ConversionLead = {
   phone?: string
 }
 
+function sheetFeedbackAllowed(
+  lead: Pick<ConversionLead, 'consent' | 'sheetFeedbackConsent'>,
+  campaignAuthorized: boolean,
+) {
+  return (
+    lead.consent !== 'opted_out' &&
+    lead.sheetFeedbackConsent !== 'opted_out' &&
+    (campaignAuthorized || lead.sheetFeedbackConsent === 'granted')
+  )
+}
+
 function inWindow(occurredAt: Date, receivedAt: Date | undefined, now: Date) {
   return (
     (!receivedAt ||
@@ -181,7 +192,9 @@ export async function queueConversion(
       session,
     )
     if (!campaign?.feedbackDatasetRecordId) return
-    const errorClass = row.sheetFeedbackConsent !== 'granted' ? 'consent_not_granted' : undefined
+    const errorClass = sheetFeedbackAllowed(row, Boolean(campaign.feedbackAuthorizedAt))
+      ? undefined
+      : 'consent_not_granted'
     const eventId = digest([String(row._id), sheetConversionType, stage, changeId].join(':'))
     await LeadEvent.updateOne(
       { eventId },
@@ -348,7 +361,11 @@ export async function processConversion(eventId: string, now = new Date(), type 
       return await finish('skipped', 'lead_unavailable')
     if (!inWindow(event.occurredAt, fromSheet ? undefined : (row.receivedAt ?? row.createdAt), now))
       return await finish('skipped', 'outside_time_window')
-    if (fromSheet && row.sheetFeedbackConsent !== 'granted')
+    const campaign =
+      fromSheet && event.campaignId
+        ? await sheetFeedbackCampaign(workspaceId, event.campaignId)
+        : undefined
+    if (fromSheet && !sheetFeedbackAllowed(row, Boolean(campaign?.feedbackAuthorizedAt)))
       return await finish('skipped', 'consent_not_granted')
     if (!fromSheet && row.consent === 'opted_out') return await finish('skipped', 'lead_opted_out')
     if (!fromSheet && !workspace.metaFeedbackEnabled)
@@ -373,10 +390,6 @@ export async function processConversion(eventId: string, now = new Date(), type 
           _id: event.connectionId,
           clientId: event.clientId ?? null,
         }).lean()
-    const campaign =
-      fromSheet && event.campaignId
-        ? await sheetFeedbackCampaign(workspaceId, event.campaignId)
-        : undefined
     const dataset = await MetaDataset.findOne({
       workspaceId,
       _id: event.datasetRecordId,

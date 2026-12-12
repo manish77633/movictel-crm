@@ -86,9 +86,11 @@ mapping for the selected campaign. Replacing the workbook or primary tab also
 clears the mapping so the new source can be reviewed before sending feedback.
 
 Use the original Meta Lead ID in the Sheet's Lead ID column. Run **Sync now**
-after deploying to populate the ID on previously imported rows. In **Edit lead**,
-record **Meta feedback consent** only when permission to send CRM outcomes to Meta
-has been obtained. Moving the lead to **Interested** or **Converted** then queues
+after deploying to populate the ID on previously imported rows. In the campaign's
+**Meta feedback** dialog, confirm authorization if you have permission to share
+eligible leads' CRM outcomes with Meta. The campaign setting covers existing and
+future leads and respects opt-outs. Individual **Meta feedback consent** recorded
+in **Edit lead** also works. Moving the lead to **Interested** or **Converted** queues
 `Lead_Qualified` or `Lead_Converted`, respectively. Saving a mapping, syncing a
 Sheet, or recording consent does not send previous status changes. The lead's
 timeline shows the result. For a staging smoke test, set `META_TEST_EVENT_CODE`

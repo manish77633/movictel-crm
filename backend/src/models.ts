@@ -201,6 +201,7 @@ export const SheetConnection = collection(
     workspaceId: { type: String, required: true, index: true },
     kind: { type: String, enum: ['meta'] },
     feedbackDatasetRecordId: String,
+    feedbackAuthorizedAt: Date,
     spreadsheetId: {
       type: String,
       required(this: { kind?: string }) {
