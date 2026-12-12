@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import localFont from 'next/font/local'
+import { GeistSans } from 'geist/font/sans'
 import './styles.css'
 import './workspace-theme.css'
 const inter = localFont({
@@ -20,7 +21,7 @@ export const metadata: Metadata = {
 }
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={inter.variable + ' ' + jakarta.variable}>
+    <html lang="en" className={inter.variable + ' ' + jakarta.variable + ' ' + GeistSans.variable}>
       <body>{children}</body>
     </html>
   )

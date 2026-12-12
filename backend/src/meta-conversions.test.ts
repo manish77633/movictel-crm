@@ -77,6 +77,7 @@ test(
       body: { data: Record<string, unknown>[]; test_event_code?: string }
     }[] = []
     let mode: 'ok' | 'retry' | 'expired' = 'ok'
+    let datasetMetadataReads = 0
     try {
       await db.query('CREATE DATABASE ' + schema)
       dbUrl.pathname = '/' + schema
@@ -85,7 +86,15 @@ test(
       const address = api.address()
       assert.ok(address && typeof address !== 'string')
       const origin = 'http://127.0.0.1:' + address.port + '/api/v1'
-      const workspaceId = String((await Workspace.create({ name: 'Conversion Workspace' }))._id)
+      const workspaceId = String(
+        (
+          await Workspace.create({
+            name: 'Conversion Workspace',
+            metaFeedbackEnabled: true,
+            metaFeedbackSendContact: true,
+          })
+        )._id,
+      )
       const otherWorkspace = String((await Workspace.create({ name: 'Other Workspace' }))._id)
       async function account(
         name: string,
@@ -162,6 +171,15 @@ test(
       globalThis.fetch = async (input, init) => {
         const url = new URL(String(input))
         assert.equal(url.origin, 'https://graph.facebook.com')
+        if (url.pathname === '/v23.0/451/leadgen_forms')
+          return Response.json({ data: [{ id: '556', name: 'New test form' }] })
+        if (url.pathname === '/v23.0/123456789012398')
+          return Response.json({
+            id: '123456789012398',
+            form_id: '556',
+            created_time: new Date(Date.now() - 60_000).toISOString(),
+            field_data: [{ name: 'full_name', values: ['Synthetic New Form Lead'] }],
+          })
         if (url.pathname === '/v23.0/123456789012399')
           return Response.json({
             id: '123456789012399',
@@ -173,10 +191,11 @@ test(
             ],
           })
         if (init?.method === 'GET' && /^\/v23\.0\/\d+$/.test(url.pathname)) {
-          assert.equal(url.searchParams.get('fields'), 'id')
-          assert.ok(new Headers(init?.headers).get('Authorization')?.startsWith('Bearer '))
-          if (url.pathname.endsWith('/996')) return Response.json({ id: '995' })
-          return Response.json({ id: url.pathname.split('/').at(-1) })
+          datasetMetadataReads += 1
+          return Response.json(
+            { error: { code: 100, message: 'Missing Permission' } },
+            { status: 400 },
+          )
         }
         assert.match(url.pathname, /^\/v23\.0\/\d+\/events$/)
         assert.equal(init?.method, 'POST')
@@ -262,8 +281,9 @@ test(
             200,
           )
           assert.equal((await putDataset(datasetToken, otherOwner)).status, 404)
-          assert.equal((await putDataset(datasetToken, owner, [], '996', false)).status, 400)
-          assert.equal(await MetaDataset.countDocuments({ workspaceId, datasetId: '996' }), 0)
+          assert.equal((await putDataset(datasetToken, owner, [], '996', false)).status, 200)
+          assert.equal(datasetMetadataReads, 0)
+          assert.equal(await MetaDataset.countDocuments({ workspaceId, datasetId: '996' }), 1)
           assert.equal(
             (await putDataset(datasetToken, owner, [String(foreignCampaign._id)])).status,
             404,
@@ -478,7 +498,7 @@ test(
           const cases = [
             [await makeLead(), 'Follow-up', 'stage_unmapped'],
             [await makeLead({ metaLeadId: undefined }), 'Contacted', 'no_lead_id'],
-            [await makeLead({ consent: 'opted_out' }), 'Contacted', 'consent_not_granted'],
+            [await makeLead({ consent: 'opted_out' }), 'Contacted', 'lead_opted_out'],
             [
               await makeLead({ metaConnectionId: String(noDataset._id) }),
               'Contacted',
@@ -613,7 +633,21 @@ test(
           const healthPath = '/meta/connections/' + connectionId + '/conversion-health'
           assert.equal((await request(healthPath, clientB)).status, 404)
           assert.equal((await request(healthPath, assigned)).status, 403)
-          assert.equal((await request(healthPath, clientA)).status, 200)
+          const healthResponse = await request(healthPath, clientA)
+          assert.equal(healthResponse.status, 200)
+          const health = await healthResponse.json()
+          assert.ok(health.counts.skipped > 0)
+          assert.ok(
+            health.recentSkipped.some(
+              (event: { stage: string; errorClass: string }) =>
+                event.stage === 'Contacted' && event.errorClass === 'lead_opted_out',
+            ),
+          )
+          assert.ok(
+            health.recentSkipped.every(
+              (event: { errorClass: string }) => event.errorClass !== 'no_dataset',
+            ),
+          )
           assert.equal((await request(healthPath, owner)).status, 404)
           assert.equal((await request('/meta/conversion-events/counts', clientA)).status, 403)
           const foreignCounts = await (
@@ -636,6 +670,69 @@ test(
             ])
               assert.ok(!line.includes(secret))
           assert.ok(calls.every((call) => !call.body.test_event_code))
+        },
+      )
+
+      await t.test(
+        'New Page form imports with unknown WhatsApp consent and feedback sends only the lead ID',
+        async () => {
+          const settings = '/meta/feedback-settings'
+          assert.equal(
+            (await request(settings, clientA, 'PUT', { enabled: false, sendContact: false }))
+              .status,
+            403,
+          )
+          assert.equal(
+            (await request(settings, owner, 'PUT', { enabled: false, sendContact: false })).status,
+            200,
+          )
+          const pageCampaign = await SheetConnection.create({
+            workspaceId,
+            campaignName: 'Test Page',
+            kind: 'meta',
+          })
+          const page = await MetaPage.create({
+            workspaceId,
+            connectionId,
+            pageId: '451',
+            encryptedPageToken: metaConfig.tokenCipher.encrypt('synthetic-page-token'),
+            webhookSubscribed: true,
+            defaultCampaignId: String(pageCampaign._id),
+          })
+          const source = {
+            metaPageId: String(page._id),
+            pageId: '451',
+            formId: '556',
+            leadId: '123456789012398',
+          }
+          assert.equal(await importMetaLead(workspaceId, source), 'processed')
+          assert.equal(await importMetaLead(workspaceId, source), 'processed')
+          const imported = await Lead.findOne({ workspaceId, metaLeadId: source.leadId })
+          assert.equal(imported?.campaignSheetId, String(pageCampaign._id))
+          assert.equal(imported?.consent, 'unknown')
+          assert.equal((await rows(imported!._id))[0].errorClass, 'feedback_disabled')
+          assert.equal(
+            (await request(settings, owner, 'PUT', { enabled: true, sendContact: false })).status,
+            400,
+          )
+          assert.equal(
+            (
+              await request(settings, owner, 'PUT', {
+                enabled: true,
+                sendContact: false,
+                acknowledgment: 'meta-crm-feedback-v1',
+              })
+            ).status,
+            200,
+          )
+          assert.equal((await move(imported!._id, 'Interested')).status, 200)
+          const qualified = (await rows(imported!._id)).find(
+            (event) => event.stage === 'Interested',
+          )
+          assert.ok(qualified)
+          await run(qualified)
+          assert.equal((await LeadEvent.findById(qualified._id))?.status, 'sent')
+          assert.deepEqual(calls.at(-1)?.body.data[0].user_data, { lead_id: source.leadId })
         },
       )
     } finally {

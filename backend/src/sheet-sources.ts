@@ -18,7 +18,6 @@ import {
   sheetLeadTimestamp,
   sheetTabUrl,
 } from './google-sheets.js'
-import { graph } from './graph.js'
 import { sheetFeedbackConfig } from './meta-config.js'
 import { sheetFeedbackDatasetScope, sheetConversionType } from './meta-conversions.js'
 import { providerId, id } from './validation.js'
@@ -298,13 +297,7 @@ sheetSources.put(feedbackPath, async (req, res) => {
   const workspaceId = req.workspaceId
   const campaignId = id.parse(req.params.id)
   const { datasetId, accessToken } = feedbackInput.parse(req.body)
-  if (accessToken) {
-    const verified = z
-      .object({ id: providerId })
-      .safeParse(await graph(datasetId, accessToken, { fields: 'id' }))
-    if (!verified.success || verified.data.id !== datasetId)
-      return failure(400, 'The access token could not be verified for this dataset.')
-  }
+  // CAPI write tokens can send events without access to read dataset metadata.
   await transaction(async (session) => {
     const campaign = { workspaceId, _id: campaignId, ...sheetsOnly }
     if (!(await SheetConnection.exists(campaign).session(session)))

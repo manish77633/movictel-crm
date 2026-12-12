@@ -2,11 +2,33 @@ import { z } from 'zod'
 import { graphList, GraphError } from './graph.js'
 import { metaConfig } from './meta-config.js'
 import { importMetaLead, markMetaPageExpired } from './meta-intake.js'
-import { MetaConnection, MetaLeadForm, MetaPage, WebhookEvent, Workspace } from './models.js'
+import { discoverDueMetaForms } from './meta-forms.js'
+import {
+  Lead,
+  Member,
+  MetaConnection,
+  MetaLeadForm,
+  MetaPage,
+  Notification,
+  WebhookEvent,
+  Workspace,
+} from './models.js'
 import { providerId } from './validation.js'
 import { registerEvent } from './webhooks.js'
 
-const interval = 5 * 60_000
+export function metaPollInterval(
+  lastWebhookAt?: Date | null,
+  subscribed = false,
+  now = new Date(),
+) {
+  const configured = metaConfig.configured
+    ? metaConfig.settings.META_POLL_INTERVAL_SECONDS
+    : undefined
+  if (configured) return configured * 1000
+  return subscribed && lastWebhookAt && now.getTime() - lastWebhookAt.getTime() < 30 * 60_000
+    ? 600000
+    : 120000
+}
 const overlap = 15 * 60_000
 const list = z.array(
   z.object({
@@ -19,10 +41,13 @@ const list = z.array(
 )
 
 export async function syncDueMetaForms(onFailure: (formId: string) => void, now = new Date()) {
-  if (!metaConfig.configured || !metaConfig.settings.META_AUTO_SYNC) return
+  if (!metaConfig.configured) return
+  await discoverDueMetaForms(onFailure, now)
+  if (!metaConfig.settings.META_AUTO_SYNC) return
   const { tokenCipher } = metaConfig
   const due = {
     enabled: true,
+    providerInactive: { $ne: true },
     campaignConnectionId: { $type: 'string' },
     $and: [
       { $or: [{ nextPollAt: null }, { nextPollAt: { $lte: now } }] },
@@ -49,6 +74,7 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
       lease.pollLeaseUntil = renewed
     }
     let completed = false
+    let interval = metaPollInterval(null, false, now)
     try {
       const page = await MetaPage.findOne({ workspaceId, _id: claimed.pageId })
         .select('+encryptedPageToken')
@@ -71,6 +97,7 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
         }))
       )
         continue
+      interval = metaPollInterval(page.lastWebhookAt, page.webhookSubscribed, now)
       const lower = (claimed.lastPolledAt?.getTime() ?? now.getTime()) - overlap
       let leads
       try {
@@ -106,9 +133,40 @@ export async function syncDueMetaForms(onFailure: (formId: string) => void, now 
           formId: claimed.formId,
           leadId: lead.id,
           historical: true,
+          intakeSource: 'poller' as const,
         }
         try {
-          await importMetaLead(workspaceId, value)
+          const missed =
+            !(await WebhookEvent.exists({
+              provider: 'facebook',
+              eventKey: workspaceId + ':' + lead.id,
+            })) && !(await Lead.exists({ workspaceId, metaLeadId: lead.id }))
+          const result = await importMetaLead(workspaceId, value)
+          if (missed && result === 'processed') {
+            const first = await MetaPage.findOneAndUpdate(
+              {
+                _id: page._id,
+                workspaceId,
+                $or: [
+                  { lastPollRecoveryAt: null },
+                  { lastPollRecoveryAt: { $lt: new Date(now.getTime() - 86400_000) } },
+                ],
+              },
+              { lastPollRecoveryAt: now },
+            )
+            if (first) {
+              const owners = await Member.find({ workspaceId, role: { $in: ['owner', 'admin'] } })
+                .select('userId')
+                .lean()
+              await Notification.insertMany(
+                owners.map(({ userId }) => ({
+                  workspaceId,
+                  userId,
+                  text: 'Meta polling recovered a lead without a webhook. Check Page subscription and app Live mode.',
+                })),
+              )
+            }
+          }
         } catch (error) {
           const eventKey = workspaceId + ':poll:' + metaFormId + ':' + lead.id
           await registerEvent(workspaceId, 'facebook', eventKey, value)

@@ -6,6 +6,8 @@ import { allowsFrontendOrigin, env, required } from './config.js'
 import { Member, models } from './models.js'
 import { readAccess, registerSockets } from './runtime.js'
 import { sessionCookieName, validSessionSlot } from './session-slot.js'
+import { metaDeliveryRuntime, registerMetaDispatch } from './meta-dispatch.js'
+import { processMetaDelivery } from './meta-intake.js'
 import { startWorker } from './worker.js'
 import { bootstrapAdmin } from './auth.js'
 import { flushLeadDigests, registerLeadDigestDispatcher } from './lead-notifications.js'
@@ -15,6 +17,10 @@ import { drainConversions, drainSheetFeedback } from './meta-conversions.js'
 import { drainMetaEvents } from './incoming.js'
 import { syncDueMetaForms } from './meta-poll.js'
 import { metaConfig, sheetFeedbackConfig } from './meta-config.js'
+
+process.on('unhandledRejection', () => {
+  log.error({ subsystem: 'background' }, 'Unhandled background rejection')
+})
 
 required('ACCESS_SECRET')
 await connectDatabase(models)
@@ -61,6 +67,7 @@ io.use(async (socket, next) => {
 })
 io.on('connection', (socket) => {
   void socket.join(socket.data.workspaceId)
+  void socket.join(socket.data.workspaceId + ':user:' + socket.data.userId)
   const timer = setInterval(() => {
     void Member.exists({ workspaceId: socket.data.workspaceId, userId: socket.data.userId })
       .then((member) => {
@@ -70,7 +77,24 @@ io.on('connection', (socket) => {
   }, 15000)
   socket.once('disconnect', () => clearInterval(timer))
 })
-const worker = env.RUN_WORKER === 'false' || !env.REDIS_URL ? undefined : await startWorker()
+const worker =
+  env.RUN_WORKER === 'false' || !env.REDIS_URL
+    ? undefined
+    : await startWorker().catch(() => {
+        log.warn('Queue unavailable; using MariaDB delivery fallback')
+        return undefined
+      })
+if (!worker) registerMetaDispatch(processMetaDelivery)
+log.info(
+  {
+    ...metaDeliveryRuntime(),
+    autoSync: metaConfig.configured && metaConfig.settings.META_AUTO_SYNC,
+    pollIntervalSeconds: metaConfig.configured
+      ? (metaConfig.settings.META_POLL_INTERVAL_SECONDS ?? null)
+      : null,
+  },
+  'Meta delivery runtime',
+)
 server.listen(Number(env.PORT || 4000), () => log.info('movictel-crm API listening'))
 let sheetSync: Promise<void> | undefined
 function pollSheets() {
@@ -105,7 +129,6 @@ function pollMetaIntake() {
   if (metaIntakeRun || !metaConfig.configured) return
   metaIntakeRun = Promise.allSettled([
     syncDueMetaForms((formId) => log.warn({ formId }, 'Meta form poll failed')),
-    worker ? Promise.resolve() : drainMetaEvents(),
     worker ? Promise.resolve() : drainConversions(),
   ])
     .then((results) => {
@@ -131,6 +154,19 @@ function pollSheetFeedback() {
 const sheetFeedbackTimer = setInterval(pollSheetFeedback, 5_000)
 sheetFeedbackTimer.unref()
 pollSheetFeedback()
+let deliveryScan: Promise<void> | undefined
+const deliveryTimer = setInterval(
+  () => {
+    if (deliveryScan || !metaConfig.configured) return
+    deliveryScan = drainMetaEvents()
+      .catch(() => log.warn('Could not scan pending Meta deliveries'))
+      .finally(() => {
+        deliveryScan = undefined
+      })
+  },
+  worker ? 5000 : 1000,
+)
+deliveryTimer.unref()
 let digestRun: Promise<void> | undefined
 let newDigestReady = false
 function notifyDigestReady() {
@@ -168,6 +204,9 @@ async function shutdown() {
   clearInterval(metaHealthTimer)
   clearInterval(metaIntakeTimer)
   clearInterval(sheetFeedbackTimer)
+  clearInterval(deliveryTimer)
+  registerMetaDispatch()
+  await deliveryScan
   clearInterval(digestTimer)
   registerLeadDigestDispatcher()
   newDigestReady = false

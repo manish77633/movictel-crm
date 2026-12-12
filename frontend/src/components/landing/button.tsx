@@ -6,6 +6,7 @@ import { ArrowRight } from 'lucide-react'
 
 type Appearance = {
   variant?: 'primary-dark' | 'secondary-grey' | 'primary-blue'
+  size?: 'compact' | 'default' | 'large'
   children: ReactNode
   className?: string
   trailingIcon?: ReactNode
@@ -42,7 +43,13 @@ function resetGlow(target: HTMLElement) {
 }
 
 export function Button(props: ButtonProps) {
-  const { variant = 'primary-dark', children, trailingIcon, className = '' } = props
+  const {
+    variant = 'primary-dark',
+    size = 'default',
+    children,
+    trailingIcon,
+    className = '',
+  } = props
   const classes = `crm-landing-button ${className}`
   const content = (
     <>
@@ -60,6 +67,7 @@ export function Button(props: ButtonProps) {
     const {
       href,
       variant: _variant,
+      size: _size,
       children: _children,
       trailingIcon: _icon,
       className: _className,
@@ -71,6 +79,7 @@ export function Button(props: ButtonProps) {
         href={href}
         className={classes}
         data-variant={variant}
+        data-size={size}
         onPointerMove={(event) => {
           if (variant === 'primary-dark') moveGlow(event)
           linkProps.onPointerMove?.(event)
@@ -87,6 +96,7 @@ export function Button(props: ButtonProps) {
   const {
     href: _href,
     variant: _variant,
+    size: _size,
     children: _children,
     trailingIcon: _icon,
     className: _className,
@@ -99,6 +109,7 @@ export function Button(props: ButtonProps) {
       type={type}
       className={classes}
       data-variant={variant}
+      data-size={size}
       onPointerMove={(event) => {
         if (variant === 'primary-dark') moveGlow(event)
         buttonProps.onPointerMove?.(event)

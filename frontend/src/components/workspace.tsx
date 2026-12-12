@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Suspense, useContext, useEffect, useRef, useState } from 'react'
@@ -298,6 +299,16 @@ function WorkspaceContent() {
   const [taskTab, setTaskTab] = useState('Upcoming')
   const [rescheduling, setRescheduling] = useState<Task>()
   const state = useWorkspace(demo, params.get('workspace') ?? '', previewEdit)
+  const [latestMetaLeadBadge, setLatestMetaLeadBadge] = useState(0)
+  useEffect(() => {
+    if (!state.newMetaLead) return
+    const show = window.setTimeout(() => setLatestMetaLeadBadge(state.newMetaLead), 0)
+    const hide = window.setTimeout(() => setLatestMetaLeadBadge(0), 4500)
+    return () => {
+      window.clearTimeout(show)
+      window.clearTimeout(hide)
+    }
+  }, [state.newMetaLead])
   const { data, scope, workspace, account, mutate } = state
   const canManage = demo || workspace?.role === 'owner' || workspace?.role === 'admin'
   const crmAdmin = !!account.data?.canAdministerSheets
@@ -707,12 +718,13 @@ function WorkspaceContent() {
             <>
               <p>{account.error.message}</p>
               {!preview && (
-                <Link
+                <Button
+                  size="compact"
                   className="button primary"
                   href={'/account?' + new URLSearchParams({ next: '/workspace?' + params })}
                 >
                   Log in
-                </Link>
+                </Button>
               )}
             </>
           )}
@@ -878,7 +890,9 @@ function WorkspaceContent() {
                 }
                 onClick={() => navigate(name)}
               >
-                <Icon size={17} />
+                <span className="workspace-nav-icon">
+                  <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                </span>
                 <span>{name === 'Support' && !adminPanel ? 'Report an issue' : name}</span>
                 {name === 'Support' && supportCount > 0 && (
                   <span
@@ -1035,29 +1049,29 @@ function WorkspaceContent() {
                 aria-label="Campaign filters"
                 data-overview-filters={polishedOverview || undefined}
               >
-                <label>
-                  <span>
-                    <Sheet size={16} /> Campaign
-                  </span>
-                  <select
-                    aria-label="Campaign"
-                    value={campaignSheetId || ''}
-                    onChange={(event) => {
-                      setSelectedSheet(event.target.value)
-                      setPage(1)
-                    }}
-                  >
-                    <option value="">All campaigns</option>
-                    {campaignSheets.map((sheet) => (
-                      <option value={sheet._id} key={sheet._id}>
-                        {sheet.campaignName || sheet.tabName}
-                        {sheet.campaignName && sheet.tabName && sheet.tabName !== sheet.campaignName
+                <LeadFilter
+                  label="Campaign"
+                  accessibleLabel="Campaign"
+                  icon={Sheet}
+                  value={campaignSheetId || ''}
+                  showValue
+                  options={[
+                    { value: '', label: 'All campaigns', icon: Layers3 },
+                    ...campaignSheets.map((sheet) => ({
+                      value: sheet._id,
+                      icon: sheet.kind === 'meta' ? Megaphone : Sheet,
+                      label:
+                        (sheet.campaignName || sheet.tabName) +
+                        (sheet.campaignName && sheet.tabName && sheet.tabName !== sheet.campaignName
                           ? ' · ' + sheet.tabName
-                          : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                          : ''),
+                    })),
+                  ]}
+                  onChange={(value) => {
+                    setSelectedSheet(value)
+                    setPage(1)
+                  }}
+                />
                 {canSyncSheets && (
                   <div className="campaign-sync-actions">
                     <small>
@@ -1086,31 +1100,31 @@ function WorkspaceContent() {
               data-overview-refresh={polishedOverview || undefined}
             >
               <div className="date-row">
-                <CalendarDays size={15} />
-                <select
-                  aria-label="Date range"
+                <LeadFilter
+                  label="Date range"
+                  accessibleLabel="Date range"
+                  icon={CalendarDays}
                   value={range}
-                  onChange={(e) => setRange(e.target.value)}
-                >
-                  <option value="all">All dates</option>
-                  <option value="1">Today</option>
-                  <option value="7">Last 7 days</option>
-                  <option value="30">Last 30 days</option>
-                  <option value="custom">Custom range</option>
-                </select>
+                  showValue
+                  options={[
+                    { value: 'all', label: 'All dates' },
+                    { value: '1', label: 'Today' },
+                    { value: '7', label: 'Last 7 days' },
+                    { value: '30', label: 'Last 30 days' },
+                    { value: 'custom', label: 'Custom range' },
+                  ]}
+                  onChange={setRange}
+                />
                 {view === 'Analytics' && !demo && (
-                  <select
-                    aria-label="Lead source"
+                  <LeadFilter
+                    label="Lead source"
+                    accessibleLabel="Lead source"
+                    icon={Layers3}
                     value={reportSource}
-                    onChange={(event) => setReportSource(event.target.value)}
-                  >
-                    <option value="">All lead sources</option>
-                    {leadSourceOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                    showValue
+                    options={[{ value: '', label: 'All lead sources' }, ...leadSourceOptions]}
+                    onChange={setReportSource}
+                  />
                 )}
                 {range === 'custom' && (
                   <>
@@ -1219,9 +1233,13 @@ function WorkspaceContent() {
                     </button>
                   )}
                   {canAddLead && (
-                    <button className="button primary" onClick={() => setDialog('add')}>
+                    <Button
+                      size="compact"
+                      className="button primary"
+                      onClick={() => setDialog('add')}
+                    >
                       <Plus size={16} /> Add lead
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -1525,9 +1543,13 @@ function WorkspaceContent() {
                     <h2>Workspaces</h2>
                     <p>Switch between workspaces you can access.</p>
                   </div>
-                  <button className="button primary" onClick={() => setDialog('workspaces')}>
+                  <Button
+                    size="compact"
+                    className="button primary"
+                    onClick={() => setDialog('workspaces')}
+                  >
                     <Plus size={16} /> Create workspace
-                  </button>
+                  </Button>
                 </header>
                 <ul className="row-list">
                   {account.data?.rows.map((item) => (
@@ -1593,7 +1615,13 @@ function WorkspaceContent() {
                   </div>
                 )}
                 {leadSourceTab === 'Meta Lead Ads' && !demo && !preview ? (
-                  <MetaLeadAds key={scope} scope={scope} campaigns={campaignSheets} manager />
+                  <MetaLeadAds
+                    key={scope}
+                    scope={scope}
+                    campaigns={campaignSheets}
+                    manager
+                    crmAdmin={crmAdmin}
+                  />
                 ) : (
                   <GoogleSheets key={scope} scope={scope} refresh={state.refreshWorkspace} />
                 )}
@@ -1615,7 +1643,8 @@ function WorkspaceContent() {
                     >
                       <KeyRound size={15} /> Grant access
                     </button>
-                    <button
+                    <Button
+                      size="compact"
                       className="button primary admin-client-action"
                       onClick={() => {
                         setClientCampaignIds([])
@@ -1624,7 +1653,7 @@ function WorkspaceContent() {
                       }}
                     >
                       <UserPlus size={15} /> New client
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <p className="admin-client-access-title">
@@ -1754,9 +1783,13 @@ function WorkspaceContent() {
                   </p>
                 </div>
                 {canCreateTeamMember && (
-                  <button className="button primary" onClick={() => setDialog('team-member')}>
+                  <Button
+                    size="compact"
+                    className="button primary"
+                    onClick={() => setDialog('team-member')}
+                  >
                     <UserPlus size={16} /> Add team member
-                  </button>
+                  </Button>
                 )}
               </div>
               <section className="surface">
@@ -2504,6 +2537,16 @@ function WorkspaceContent() {
                 </>
               )}
             </fieldset>
+            {scope && editingClient && dialog === 'edit-client-access' && (
+              <a
+                className="button"
+                target="_blank"
+                rel="noreferrer"
+                href={clientPreviewLink(scope, editingClient._id)}
+              >
+                Preview as client
+              </a>
+            )}
           </ActionForm>
         </Dialog>
       )}
@@ -2592,6 +2635,11 @@ function WorkspaceContent() {
             </button>
           )}
         </Dialog>
+      )}
+      {latestMetaLeadBadge > 0 && !toast && (
+        <div className="toast" role="status">
+          New Meta lead received
+        </div>
       )}
       {toast && !success && (
         <div className="toast" role="status">

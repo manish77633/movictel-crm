@@ -2,12 +2,12 @@ import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { transaction } from './database.js'
 import { metaAccess, metaSettings, requireMeta } from './facebook-oauth.js'
-import { graph } from './graph.js'
 import { visibleMetaConnection } from './meta-management.js'
 import {
   conversionEventName,
   conversionStage,
   conversionType,
+  metaFeedbackAcknowledgment,
   stageMappings,
   sheetConversionType,
 } from './meta-conversions.js'
@@ -20,6 +20,7 @@ import {
   MetaDataset,
   MetaStageEventMapping,
   SheetConnection,
+  Workspace,
 } from './models.js'
 import { authenticate, failure, leadFilter, manager, publish, workspaced } from './runtime.js'
 import { id, providerId } from './validation.js'
@@ -28,6 +29,7 @@ export const conversionManagement = Router()
 conversionManagement.use(
   [
     '/stage-mappings',
+    '/feedback-settings',
     '/conversion-events',
     '/connections/:connectionId/datasets',
     '/connections/:connectionId/conversion-health',
@@ -36,6 +38,59 @@ conversionManagement.use(
   authenticate,
   workspaced,
 )
+
+conversionManagement.get('/feedback-settings', async (req, res) => {
+  manager(req)
+  const workspace = await Workspace.findById(req.workspaceId).lean()
+  res.json({
+    enabled: workspace?.metaFeedbackEnabled === true,
+    sendContact: workspace?.metaFeedbackSendContact === true,
+    acknowledgment: metaFeedbackAcknowledgment,
+  })
+})
+
+conversionManagement.put('/feedback-settings', async (req, res) => {
+  manager(req)
+  const { enabled, sendContact, acknowledgment } = z
+    .object({
+      enabled: z.boolean(),
+      sendContact: z.boolean(),
+      acknowledgment: z.string().optional(),
+    })
+    .strict()
+    .parse(req.body)
+  if (enabled && acknowledgment !== metaFeedbackAcknowledgment)
+    return failure(400, 'Confirm responsibility for sharing lead data with Meta.')
+  const workspaceId = req.workspaceId
+  await transaction(async (session) => {
+    await Workspace.updateOne(
+      { _id: workspaceId, archivedAt: null },
+      { metaFeedbackEnabled: enabled, metaFeedbackSendContact: enabled && sendContact },
+      { session },
+    )
+    await MetaAudit.create(
+      [
+        {
+          workspaceId,
+          actorId: req.userId,
+          action: enabled
+            ? sendContact
+              ? 'feedback.enable_with_contact'
+              : 'feedback.enable'
+            : 'feedback.disable',
+          target: metaFeedbackAcknowledgment,
+        },
+      ],
+      { session },
+    )
+  })
+  publish(workspaceId)
+  res.json({
+    enabled,
+    sendContact: enabled && sendContact,
+    acknowledgment: metaFeedbackAcknowledgment,
+  })
+})
 
 conversionManagement.get('/stage-mappings', async (req, res) => {
   res.json(await stageMappings(req.workspaceId))
@@ -115,13 +170,9 @@ conversionManagement.put(datasetPath + '/:datasetId', async (req, res) => {
     })
     .strict()
     .parse(req.body)
-  if (change.accessToken) {
-    const dataset = z
-      .object({ id: providerId })
-      .safeParse(await graph(datasetId, change.accessToken, { fields: 'id' }))
-    if (!dataset.success || dataset.data.id !== datasetId)
-      return failure(400, 'The access token could not be verified for this dataset.')
-  }
+  // CAPI upload tokens can be authorized to POST events without permission to
+  // read dataset metadata. Verify the token through the actual /events upload
+  // response instead of requiring GET /{datasetId}?fields=id here.
   const campaignIds = [...new Set(change.campaignIds)]
   const { workspaceId, connectionId } = scope
   await transaction(async (session) => {
@@ -227,7 +278,7 @@ conversionManagement.get('/connections/:connectionId/conversion-health', async (
     type: conversionType,
   }
   const pending = { ...scope, status: 'pending' }
-  const [queued, sent, failed, skipped, parked, recent] = await Promise.all([
+  const [queued, sent, failed, skipped, parked, recent, recentSkipped] = await Promise.all([
     LeadEvent.countDocuments({ ...pending, errorClass: { $ne: 'token_expired' } }),
     LeadEvent.countDocuments({ ...scope, status: 'sent' }),
     LeadEvent.countDocuments({ ...scope, status: 'failed' }),
@@ -241,8 +292,13 @@ conversionManagement.get('/connections/:connectionId/conversion-health', async (
       .sort('-updatedAt -_id')
       .limit(30)
       .lean(),
+    LeadEvent.find({ ...scope, status: 'skipped' })
+      .select('errorClass stage')
+      .sort('-updatedAt -_id')
+      .limit(30)
+      .lean(),
   ])
-  res.json({ counts: { pending: queued, sent, failed, skipped, parked }, recent })
+  res.json({ counts: { pending: queued, sent, failed, skipped, parked }, recent, recentSkipped })
 })
 
 conversionManagement.get('/conversion-events/counts', async (req, res) => {

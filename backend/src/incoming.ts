@@ -1,4 +1,5 @@
 import { transaction } from './database.js'
+import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
 import { clientAssignees } from './client-assignment.js'
 import { z } from 'zod'
 import {
@@ -46,6 +47,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
     (fetched.field_data || []).map((item) => [item.name, item.values]),
   )
   const source = fetched.platform === 'ig' ? 'Instagram' : 'Facebook'
+  const batchId = 'meta:' + workspaceId + ':' + leadId
   const consentAllowed =
     env.META_OPT_IN_FORM_ID === formId &&
     !!env.META_OPT_IN_FIELD &&
@@ -66,6 +68,7 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
           pageId,
           formId,
           campaign: fetched.campaign_name,
+          legacyMetaAlertedAt: new Date(),
           status: 'New',
           consent,
           consentAt: consent === 'granted' ? new Date() : undefined,
@@ -75,9 +78,20 @@ async function facebookLead(workspaceId: string, value: unknown, eventKey: strin
       ],
       { session },
     )
+    await queueLeadAlerts(
+      workspaceId,
+      batchId,
+      undefined,
+      undefined,
+      fetched.campaign_name || source,
+      'Lead form',
+      [{ id: String(created._id), name: created.name || 'Lead', assignedTo }],
+      session,
+    )
     return created
   })
   if (!row) return
+  await releaseLeadDigests(batchId)
   await Activity.updateOne(
     { workspaceId, eventKey },
     {
@@ -242,13 +256,17 @@ export async function drainMetaEvents() {
     .sort('createdAt')
     .limit(100)
     .select('_id')
-  for (const event of events) {
-    const eventId = String(event._id)
-    try {
-      await processEvent(eventId)
-    } catch {
-      log.warn({ eventId }, 'Could not process queued Meta job')
-    }
+  for (let start = 0; start < events.length; start += 5) {
+    await Promise.all(
+      events.slice(start, start + 5).map(async (event) => {
+        const eventId = String(event._id)
+        try {
+          await processEvent(eventId)
+        } catch {
+          log.warn({ eventId }, 'Could not process queued Meta job')
+        }
+      }),
+    )
   }
 }
 
@@ -262,7 +280,13 @@ export async function processEvent(eventId: string) {
     await facebookLead(workspaceId, event.payload, event.eventKey || eventId)
   }
   if (event.provider === 'facebook-sync') {
-    const { connectionId } = z.object({ connectionId: id.optional() }).parse(event.payload || {})
+    const { connectionId, pageId, range } = z
+      .object({
+        connectionId: id.optional(),
+        pageId: id.optional(),
+        range: z.object({ from: z.iso.datetime(), to: z.iso.datetime() }).optional(),
+      })
+      .parse(event.payload || {})
     const leaseUntil = new Date(Date.now() + 600_000)
     const lease = { _id: eventId, leaseUntil }
     const claim = await WebhookEvent.findOneAndUpdate(
@@ -275,7 +299,7 @@ export async function processEvent(eventId: string) {
     )
     if (!claim) return
     try {
-      await syncFacebook(workspaceId, connectionId)
+      await syncFacebook(workspaceId, connectionId, range, pageId)
       await WebhookEvent.updateOne(lease, {
         status: 'processed',
         $unset: { leaseUntil: 1, payload: 1 },

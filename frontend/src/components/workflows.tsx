@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import { PasswordField } from './password-field'
 import Script from 'next/script'
 import { useEffect, useState } from 'react'
@@ -237,9 +238,9 @@ export function Integrations({
           {demo ? (
             <>
               <p>Capture a sample submission without connecting Meta.</p>
-              <button className="button primary" onClick={simulate}>
+              <Button size="compact" className="button primary" onClick={simulate}>
                 Simulate incoming lead
-              </button>
+              </Button>
             </>
           ) : (
             <>
@@ -248,7 +249,8 @@ export function Integrations({
               {canManage && (
                 <>
                   <div className="toolbar">
-                    <button
+                    <Button
+                      size="compact"
                       disabled={busy || !config?.facebookReady}
                       className="button primary"
                       onClick={() =>
@@ -264,7 +266,7 @@ export function Integrations({
                       }
                     >
                       {facebook ? 'Reconnect' : 'Connect Facebook'}
-                    </button>
+                    </Button>
                     {facebook && (
                       <button
                         disabled={busy}
@@ -814,9 +816,9 @@ export function Templates({ demo, scope, data, canManage, change }: ManagerProps
                 Sync templates
               </button>
             )}
-            <button className="button primary" onClick={() => setEditing(null)}>
+            <Button size="compact" className="button primary" onClick={() => setEditing(null)}>
               New draft
-            </button>
+            </Button>
           </div>
         )}
       </div>
@@ -976,7 +978,8 @@ export function Automations({ demo, scope, data, canManage, change }: ManagerPro
           <p>Run actions when leads or follow-ups change.</p>
         </div>
         {canManage && (
-          <button
+          <Button
+            size="compact"
             className="button primary"
             onClick={() => {
               setAction('template')
@@ -984,7 +987,7 @@ export function Automations({ demo, scope, data, canManage, change }: ManagerPro
             }}
           >
             <Zap size={16} /> New rule
-          </button>
+          </Button>
         )}
       </div>
       {(banner || query.isError) && (

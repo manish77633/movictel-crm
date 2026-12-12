@@ -92,7 +92,7 @@
   color: var(--muted);
 }
 .navigation a:hover,
-.headerActions > a:first-child:hover,
+.headerActions > a:first-child:not([class~='crm-landing-button']):hover,
 .footer a:hover {
   color: var(--blue);
 }

@@ -1,4 +1,5 @@
 'use client'
+import { Button } from '../../components/landing/button'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { AudioLines, ArrowRight } from 'lucide-react'
@@ -91,10 +92,10 @@ function AccountForm() {
             </p>
           )}
           {info && <p role="status">{info}</p>}
-          <button disabled={busy} className="button primary">
+          <Button size="compact" type="submit" disabled={busy} className="button primary">
             {busy ? 'Workingâ€¦' : mode === 'login' ? 'Log in' : titles[mode]}{' '}
             <ArrowRight size={16} />
-          </button>
+          </Button>
         </form>
         <div className="account-links">
           {mode === 'login' ? (

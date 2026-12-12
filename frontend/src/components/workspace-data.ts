@@ -195,6 +195,7 @@ export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdi
   const client = useQueryClient()
   const [data, setData] = useState<Demo>(() => sampleData())
   const [loaded, setLoaded] = useState(false)
+  const [newMetaLead, setNewMetaLead] = useState(0)
   const [selected, setSelectedWorkspace] = useState(initialWorkspace)
   function setSelected(id: string) {
     setSelectedWorkspace(id)
@@ -229,10 +230,16 @@ export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdi
       auth: { workspaceId: scope, sessionSlot: getSessionSlot() },
       transports: ['polling'],
     })
-    socket.on('workspace.changed', () => {
+    const invalidateWorkspace = () => {
       void client.invalidateQueries({ queryKey: ['workspace', scope] })
       void client.invalidateQueries({ queryKey: ['account'] })
+    }
+    socket.on('workspace.changed', invalidateWorkspace)
+    socket.on('meta.lead.new', () => {
+      setNewMetaLead((count) => count + 1)
+      invalidateWorkspace()
     })
+    socket.on('connect', invalidateWorkspace)
     const refresh = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void client.invalidateQueries({ queryKey: ['account'] })
@@ -275,6 +282,7 @@ export function useWorkspace(demo: boolean, initialWorkspace: string, previewEdi
     if (path.startsWith('/workspaces')) await client.invalidateQueries({ queryKey: ['account'] })
   }
   return {
+    newMetaLead,
     data,
     demoLoaded: loaded,
     account,

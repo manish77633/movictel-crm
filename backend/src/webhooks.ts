@@ -1,3 +1,4 @@
+import { dispatchMetaEvents } from './meta-dispatch.js'
 import { log } from './logging.js'
 import { rateLimit } from 'express-rate-limit'
 import { Router } from 'express'
@@ -102,100 +103,143 @@ webhooks.post('/:provider', async (req, res) => {
       ),
     })
     .parse(payload)
-  const queued: { workspaceId: string; eventKey: string; payload: object }[] = []
-  for (const entry of event.entry)
-    for (const change of entry.changes ?? []) {
-      if (provider === 'facebook' && event.object === 'page' && change.field === 'leadgen') {
-        const item = facebookEvent.safeParse(change.value)
-        if (!item.success) {
-          log.info({ reason: 'malformed_change' }, 'Ignored Meta delivery')
-          continue
-        }
-        const { page_id: pageId, form_id: formId, leadgen_id: leadId } = item.data
-        const page = await MetaPage.findOne({ pageId }).lean()
-        if (page) {
-          const metaPageId = String(page._id)
-          const receivedAt = new Date()
-          await MetaPage.updateOne(
-            {
-              _id: metaPageId,
-              workspaceId: page.workspaceId,
-              $or: [{ lastWebhookAt: null }, { lastWebhookAt: { $lte: receivedAt } }],
-            },
-            { lastWebhookAt: receivedAt },
-          )
-          const form = await MetaLeadForm.findOne({
+  const queued: { workspaceId: string; eventKey: string; payload: object; errorClass?: string }[] =
+    []
+  const changes = event.entry.flatMap((entry) => entry.changes ?? [])
+  async function persistChange(change: (typeof changes)[number]) {
+    if (provider === 'facebook' && event.object === 'page' && change.field === 'leadgen') {
+      const item = facebookEvent.safeParse(change.value)
+      if (!item.success) {
+        log.info({ reason: 'malformed_change' }, 'Ignored Meta delivery')
+        return
+      }
+      const { page_id: pageId, form_id: formId, leadgen_id: leadId } = item.data
+      const page = await MetaPage.findOne({ pageId }).lean()
+      if (page) {
+        const metaPageId = String(page._id)
+        const receivedAt = new Date()
+        await MetaPage.updateOne(
+          {
+            _id: metaPageId,
             workspaceId: page.workspaceId,
-            pageId: metaPageId,
-            formId,
-          }).lean()
-          const reason = !form
-            ? 'unknown_form'
+            $or: [{ lastWebhookAt: null }, { lastWebhookAt: { $lte: receivedAt } }],
+          },
+          { lastWebhookAt: receivedAt },
+        )
+        const form = await MetaLeadForm.findOne({
+          workspaceId: page.workspaceId,
+          pageId: metaPageId,
+          formId,
+        }).lean()
+        const reason =
+          !form || form.providerInactive
+            ? page.defaultCampaignId
+              ? undefined
+              : 'unknown_form'
             : !page.webhookSubscribed || !form.enabled
               ? 'disabled_form'
               : !form.campaignConnectionId
                 ? 'unmapped_form'
                 : undefined
-          if (reason) log.info({ reason }, 'Ignored Meta delivery')
-          else if (await Workspace.exists({ _id: page.workspaceId, archivedAt: null }))
-            queued.push({
-              workspaceId: page.workspaceId,
-              eventKey: page.workspaceId + ':' + leadId,
-              payload: { pageId, formId, leadId, metaPageId },
-            })
-          continue
-        }
-        // TODO(Phase 5): Remove the development-only legacy Facebook form lookup.
-        if (production) {
-          log.info({ reason: 'unknown_page' }, 'Ignored Meta delivery')
-          continue
-        }
-        const form = await FacebookForm.findOne({
+        if (reason) log.info({ reason }, 'Ignored Meta delivery')
+        if (
+          page.webhookSubscribed &&
+          (await Workspace.exists({ _id: page.workspaceId, archivedAt: null }))
+        )
+          queued.push({
+            workspaceId: page.workspaceId,
+            eventKey: page.workspaceId + ':' + leadId,
+            errorClass: reason,
+            payload: {
+              pageId,
+              formId,
+              leadId,
+              metaPageId,
+              webhookReceivedAt: receivedAt.toISOString(),
+            },
+          })
+        return
+      }
+      // TODO(Phase 5): Remove the development-only legacy Facebook form lookup.
+      if (production) {
+        log.info({ reason: 'unknown_page' }, 'Ignored Meta delivery')
+        return
+      }
+      const form = await FacebookForm.findOne({
+        pageId,
+        externalId: formId,
+        selected: true,
+      }).lean()
+      if (form?.workspaceId)
+        await registerEvent(form.workspaceId, provider, form.workspaceId + ':' + leadId, {
           pageId,
-          externalId: formId,
-          selected: true,
-        }).lean()
-        if (form?.workspaceId)
-          await registerEvent(form.workspaceId, provider, form.workspaceId + ':' + leadId, {
-            pageId,
-            formId,
-            leadId,
-          })
-      }
-      if (
-        provider === 'whatsapp' &&
-        event.object === 'whatsapp_business_account' &&
-        change.field === 'messages'
-      ) {
-        const item = whatsappValue.safeParse(change.value)
-        if (!item.success) continue
-        const phoneId = item.data.metadata.phone_number_id
-        const integration = await Integration.findOne({ provider, phoneId }).lean()
-        if (!integration?.workspaceId) continue
-        for (const message of item.data.messages ?? [])
-          await registerEvent(integration.workspaceId, provider, phoneId + ':in:' + message.id, {
-            phoneId,
-            message,
-          })
-        for (const status of item.data.statuses ?? [])
-          await registerEvent(
-            integration.workspaceId,
-            provider,
-            phoneId + ':out:' + status.id + ':' + status.status,
-            { phoneId, status },
-          )
-      }
+          formId,
+          leadId,
+        })
     }
+    if (
+      provider === 'whatsapp' &&
+      event.object === 'whatsapp_business_account' &&
+      change.field === 'messages'
+    ) {
+      const item = whatsappValue.safeParse(change.value)
+      if (!item.success) return
+      const phoneId = item.data.metadata.phone_number_id
+      const integration = await Integration.findOne({ provider, phoneId }).lean()
+      if (!integration?.workspaceId) return
+      for (const message of item.data.messages ?? [])
+        await registerEvent(integration.workspaceId, provider, phoneId + ':in:' + message.id, {
+          phoneId,
+          message,
+        })
+      for (const status of item.data.statuses ?? [])
+        await registerEvent(
+          integration.workspaceId,
+          provider,
+          phoneId + ':out:' + status.id + ':' + status.status,
+          { phoneId, status },
+        )
+    }
+  }
+  if (provider === 'facebook') {
+    for (let start = 0; start < changes.length; start += 5) {
+      await Promise.all(changes.slice(start, start + 5).map(persistChange))
+    }
+  } else {
+    for (const change of changes) await persistChange(change)
+  }
   if (queued.length)
     await WebhookEvent.bulkWrite(
-      queued.map(({ workspaceId, eventKey, payload }) => ({
+      queued.map(({ workspaceId, eventKey, payload, errorClass }) => ({
         updateOne: {
           filter: { provider: 'facebook', eventKey },
-          update: { $setOnInsert: { status: 'pending', workspaceId, payload } },
+          update: {
+            $setOnInsert: {
+              status: errorClass ? 'failed' : 'pending',
+              workspaceId,
+              payload,
+              errorClass,
+            },
+          },
           upsert: true,
         },
       })),
       { ordered: false },
     )
+  if (queued.length) {
+    const keys = queued.map((item) => item.eventKey)
+    res.once('finish', () => {
+      void WebhookEvent.find({
+        provider: 'facebook',
+        eventKey: { $in: keys },
+        status: 'pending',
+        $or: [{ attempts: null }, { attempts: 0 }],
+      })
+        .select('_id')
+        .lean()
+        .then((events) => dispatchMetaEvents(events.map((event) => String(event._id))))
+        .catch(() => log.warn('Could not dispatch Meta webhooks immediately; queued for recovery'))
+    })
+  }
   res.sendStatus(200)
 })

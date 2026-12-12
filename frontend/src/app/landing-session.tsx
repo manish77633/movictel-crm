@@ -3,7 +3,8 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Button } from '../components/landing/button'
-import { apiRequest } from '../lib/api'
+import { apiRequest, getSessionSlot } from '../lib/api'
+import { landingSessionDecision } from './landing-session-status'
 
 const SignedIn = createContext<boolean | null>(null)
 
@@ -12,11 +13,32 @@ export function LandingSession({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const key = 'movictel-session-confirmed-' + getSessionSlot()
+    function remembered(value?: boolean) {
+      try {
+        if (value === true) sessionStorage.setItem(key, '1')
+        if (value === false) sessionStorage.removeItem(key)
+        return sessionStorage.getItem(key) === '1'
+      } catch {
+        return false
+      }
+    }
+
     async function checkSession() {
-      const signedIn = await apiRequest('/workspaces')
-        .then((response) => response.ok)
-        .catch(() => false)
-      if (active) setSignedIn(signedIn)
+      clearTimeout(retry)
+      const status = await apiRequest('/workspaces')
+        .then((response) => response.status)
+        .catch(() => 0)
+      if (!active) return
+      const decision = landingSessionDecision(status, remembered())
+      if (decision.retry) {
+        if (decision.signedIn) setSignedIn(true)
+        retry = setTimeout(() => void checkSession(), 5000)
+        return
+      }
+      remembered(decision.signedIn)
+      setSignedIn(decision.signedIn)
     }
 
     void checkSession()
@@ -26,6 +48,7 @@ export function LandingSession({ children }: { children: ReactNode }) {
     window.addEventListener('pageshow', restoreSession)
     return () => {
       active = false
+      clearTimeout(retry)
       window.removeEventListener('pageshow', restoreSession)
     }
   }, [])

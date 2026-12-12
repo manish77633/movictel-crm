@@ -6,6 +6,7 @@ import { failure } from './runtime.js'
 const providerError = z.object({
   error: z.object({
     code: z.number().optional(),
+    error_subcode: z.number().optional(),
     is_transient: z.boolean().optional(),
     fbtrace_id: z
       .string()
@@ -19,7 +20,12 @@ export class GraphError extends Error {
   readonly status = 502
   constructor(
     readonly kind:
-      'token_expired' | 'permission_missing' | 'rate_limited' | 'transient' | 'provider_error',
+      | 'not_found'
+      | 'token_expired'
+      | 'permission_missing'
+      | 'rate_limited'
+      | 'transient'
+      | 'provider_error',
     readonly fbtraceId?: string,
   ) {
     super('Meta could not complete this operation.')
@@ -94,13 +100,18 @@ export async function graph<T>(
         ? 'token_expired'
         : response?.status === 429 || [4, 17, 32, 613].includes(code ?? 0)
           ? 'rate_limited'
-          : code === 10 ||
-              (code !== undefined && code >= 200 && code < 300) ||
-              response?.status === 403
-            ? 'permission_missing'
-            : !response || response.status >= 500 || result.data?.error.is_transient
-              ? 'transient'
-              : 'provider_error'
+          : /^\d+$/.test(path) &&
+              (response?.status === 404 ||
+                code === 803 ||
+                (code === 100 && result.data?.error.error_subcode === 33))
+            ? 'not_found'
+            : code === 10 ||
+                (code !== undefined && code >= 200 && code < 300) ||
+                response?.status === 403
+              ? 'permission_missing'
+              : !response || response.status >= 500 || result.data?.error.is_transient
+                ? 'transient'
+                : 'provider_error'
     if (
       attempt >= 2 ||
       !['rate_limited', 'transient'].includes(kind) ||
@@ -110,6 +121,18 @@ export async function graph<T>(
     const retryAfter = Number(response?.headers.get('retry-after'))
     await delay(Math.min(5000, Math.max(250 * 2 ** attempt, retryAfter * 1000 || 0)))
   }
+}
+
+export async function setLeadgenSubscription(pageId: string, token: string, enabled: boolean) {
+  const result = await graph(
+    pageId + '/subscribed_apps',
+    token,
+    {},
+    enabled ? { subscribed_fields: 'leadgen' } : undefined,
+    enabled ? 'POST' : 'DELETE',
+  )
+  if (!z.object({ success: z.literal(true) }).safeParse(result).success)
+    throw new GraphError('provider_error')
 }
 
 const listSchema = z.object({

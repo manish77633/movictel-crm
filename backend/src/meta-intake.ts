@@ -5,22 +5,25 @@ import { env } from './config.js'
 import { transaction } from './database.js'
 import { graph, GraphError } from './graph.js'
 import { writeImportedLeads } from './imported-leads.js'
-import { releaseLeadDigests } from './lead-notifications.js'
+import { queueLeadAlerts, releaseLeadDigests } from './lead-notifications.js'
 import { metaConfig } from './meta-config.js'
 import { queueConversion } from './meta-conversions.js'
 import { saveMetaHealth } from './meta-health.js'
+import { discoverMetaForms } from './meta-forms.js'
 import { normalizeLead } from './meta-lead-fields.js'
 import {
   Activity,
   Lead,
   MetaConnection,
   MetaLeadForm,
+  Member,
+  Notification,
   MetaPage,
   SheetConnection,
   WebhookEvent,
   Workspace,
 } from './models.js'
-import { publish, schedule } from './runtime.js'
+import { publish, publishNewMetaLead, schedule } from './runtime.js'
 import { id, providerId } from './validation.js'
 
 export const metaDelivery = z.object({
@@ -29,6 +32,8 @@ export const metaDelivery = z.object({
   formId: providerId,
   metaPageId: id,
   historical: z.boolean().optional(),
+  webhookReceivedAt: z.iso.datetime().optional(),
+  intakeSource: z.enum(['poller', 'backfill']).optional(),
 })
 type Delivery = z.infer<typeof metaDelivery>
 const field = z.object({
@@ -68,6 +73,7 @@ async function target(workspaceId: string, value: Delivery, session?: ClientSess
     pageId: value.metaPageId,
     formId: value.formId,
     enabled: true,
+    providerInactive: { $ne: true },
   })
     .session(session ?? null)
     .lean()
@@ -85,7 +91,13 @@ async function target(workspaceId: string, value: Delivery, session?: ClientSess
     !(await Workspace.exists({ _id: workspaceId, archivedAt: null }).session(session ?? null))
   )
     return
-  return { pageToken: page.encryptedPageToken, form, connection, campaign }
+  return {
+    pageToken: page.encryptedPageToken,
+    acceptLeadsFrom: page.acceptLeadsFrom,
+    form,
+    connection,
+    campaign,
+  }
 }
 
 export async function markMetaPageExpired(
@@ -110,9 +122,91 @@ export async function markMetaPageExpired(
   if (changed) publish(workspaceId)
 }
 
+const deliveryLatencyThresholdMs = 30_000
+
+async function notifyHighMetaLatency(
+  workspaceId: string,
+  pageId: string,
+  metaPageId: string,
+  now: Date,
+) {
+  const cutoff = new Date(now.getTime() - 86400_000)
+  const eligible = await MetaPage.exists({
+    _id: metaPageId,
+    workspaceId,
+    $or: [{ lastLatencyAlertAt: null }, { lastLatencyAlertAt: { $lt: cutoff } }],
+  })
+  if (!eligible) return
+  const rows = await Lead.find({
+    workspaceId,
+    pageId,
+    metaIntakeSource: 'webhook',
+    metaCreatedAt: { $type: 'date' },
+    metaSavedAt: { $gte: new Date(now.getTime() - 3600_000) },
+  })
+    .select('metaSavedAt metaCreatedAt')
+    .sort('-metaSavedAt')
+    .limit(100)
+    .lean()
+  const durations = rows
+    .map((row) => row.metaSavedAt!.getTime() - row.metaCreatedAt!.getTime())
+    .filter((ms) => ms >= 0)
+    .sort((a, b) => a - b)
+  const p95 = durations[Math.ceil(durations.length * 0.95) - 1]
+  if (durations.length < 5 || p95 <= deliveryLatencyThresholdMs) return
+  await transaction(async (session) => {
+    const changed = await MetaPage.updateOne(
+      {
+        _id: metaPageId,
+        workspaceId,
+        $or: [{ lastLatencyAlertAt: null }, { lastLatencyAlertAt: { $lt: cutoff } }],
+      },
+      { lastLatencyAlertAt: now },
+      { session },
+    )
+    if (!changed.matchedCount) return
+    const staff = await Member.find({ workspaceId, role: { $in: ['owner', 'admin'] } })
+      .select('userId')
+      .session(session)
+      .lean()
+    await Notification.insertMany(
+      staff.map(({ userId }) => ({
+        workspaceId,
+        userId,
+        text: 'Recent Meta lead p95 delivery time exceeds 30 seconds.',
+      })),
+      { session },
+    )
+  })
+  publish(workspaceId)
+}
+
 export async function importMetaLead(workspaceId: string, value: Delivery) {
   if (!metaConfig.configured) return 'ignored'
-  const route = await target(workspaceId, value)
+  let route = await target(workspaceId, value)
+  if (
+    !route &&
+    !value.historical &&
+    (await MetaPage.exists({
+      workspaceId,
+      _id: value.metaPageId,
+      pageId: value.pageId,
+      webhookSubscribed: true,
+      defaultCampaignId: { $type: 'string' },
+    }))
+  ) {
+    await discoverMetaForms(workspaceId, value.metaPageId)
+    route = await target(workspaceId, value)
+    if (
+      !route &&
+      !(await MetaLeadForm.exists({
+        workspaceId,
+        pageId: value.metaPageId,
+        formId: value.formId,
+      }))
+    )
+      throw new GraphError('not_found')
+  }
   if (!route) return 'ignored'
   let fetched
   try {
@@ -128,6 +222,11 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
     throw error
   }
   if (fetched.id !== value.leadId || (fetched.form_id && fetched.form_id !== value.formId))
+    return 'ignored'
+  if (
+    route.acceptLeadsFrom &&
+    (!fetched.created_time || Date.parse(fetched.created_time) < route.acceptLeadsFrom.getTime())
+  )
     return 'ignored'
   const answers = Object.fromEntries(fetched.field_data.map(({ name, values }) => [name, values]))
   const { answers: sourceAnswers, ...contact } = normalizeLead(answers, value.leadId)
@@ -205,6 +304,12 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
                 ...contact,
                 source,
                 externalId: value.leadId,
+                metaCreatedAt: fetched.created_time ? new Date(fetched.created_time) : undefined,
+                metaWebhookReceivedAt: value.webhookReceivedAt
+                  ? new Date(value.webhookReceivedAt)
+                  : undefined,
+                metaSavedAt: now,
+                metaIntakeSource: value.intakeSource ?? (value.historical ? 'backfill' : 'webhook'),
                 metaFormId: value.formId,
                 metaConnectionId: String(connection._id),
                 metaClientId: clientId,
@@ -236,6 +341,26 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
       },
       session,
     )
+    const newlyMapped = legacy ?? (prior && !prior.campaignSheetId ? prior : undefined)
+    if (newlyMapped && !newlyMapped.legacyMetaAlertedAt && !newlyMapped.archivedAt) {
+      await queueLeadAlerts(
+        workspaceId,
+        batchId,
+        campaignId,
+        undefined,
+        campaignName,
+        formName,
+        [
+          {
+            id: String(newlyMapped._id),
+            name: newlyMapped.name || contact.name,
+            assignedTo: newlyMapped.assignedTo,
+          },
+        ],
+        session,
+        clientId,
+      )
+    }
     if (result.upsertedCount) {
       const leadId = String(result.upsertedIds[0])
       await Activity.create(
@@ -252,14 +377,32 @@ export async function importMetaLead(workspaceId: string, value: Delivery) {
       )
       const imported = await Lead.findOne({ workspaceId, _id: leadId }).session(session)
       if (imported) await queueConversion(imported, 'New', now, leadId, session)
+      await MetaPage.updateOne({ workspaceId, _id: form.pageId }, { lastLeadAt: now }, { session })
       if (!value.historical)
         await schedule(workspaceId, leadId, 'lead.imported', batchId, value.formId, session)
     }
-    return { changed: Boolean(result.upsertedCount || result.modifiedCount) }
+    return {
+      changed: Boolean(result.upsertedCount || result.modifiedCount),
+      insertedId: result.upsertedCount ? String(result.upsertedIds[0]) : undefined,
+    }
   })
   if (!result) return 'ignored'
   await releaseLeadDigests(batchId)
   if (result.changed) publish(workspaceId)
+  if (result.insertedId && !value.historical)
+    await publishNewMetaLead(workspaceId, result.insertedId, batchId).catch(() =>
+      log.warn({ workspaceId, leadId: result.insertedId }, 'Meta lead badge dispatch failed'),
+    )
+  if (
+    result.insertedId &&
+    !value.historical &&
+    fetched.created_time &&
+    now.getTime() - Date.parse(fetched.created_time) > deliveryLatencyThresholdMs
+  ) {
+    await notifyHighMetaLatency(workspaceId, value.pageId, value.metaPageId, now).catch(() =>
+      log.warn({ workspaceId, pageId: value.pageId }, 'Meta latency alert failed'),
+    )
+  }
   return 'processed'
 }
 
@@ -301,10 +444,19 @@ export async function processMetaDelivery(eventId: string, now = new Date()) {
         : error instanceof z.ZodError
           ? 'malformed_provider_response'
           : 'processing_error'
-    result = (event.attempts ?? 1) >= 5 || errorClass === 'token_expired' ? 'failed' : 'pending'
+    result =
+      (event.attempts ?? 1) >= (errorClass === 'not_found' ? 8 : 5) ||
+      errorClass === 'token_expired'
+        ? 'failed'
+        : 'pending'
   }
-  const nextAttemptAt =
-    result === 'pending' ? new Date(now.getTime() + 5000 * 2 ** ((event.attempts ?? 1) - 1)) : null
+  const attempt = event.attempts ?? 1
+  const quick = [2000, 5000, 15000, 60000]
+  const retryDelay =
+    errorClass === 'not_found' && attempt <= quick.length
+      ? quick[attempt - 1]
+      : Math.min(300000, 5000 * 2 ** (attempt - 1))
+  const nextAttemptAt = result === 'pending' ? new Date(now.getTime() + retryDelay) : null
   await WebhookEvent.updateOne(scope, {
     $set: { status: result, nextAttemptAt, errorClass: errorClass ?? null },
     $unset: { leaseUntil: 1, ...(result === 'processed' && { payload: 1 }) },

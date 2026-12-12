@@ -1,4 +1,5 @@
 'use client'
+import { Button } from './landing/button'
 import { useId } from 'react'
 import { GoogleSheetsIcon } from './google-sheets-icon'
 import { SiFacebook, SiInstagram, SiMeta } from 'react-icons/si'
@@ -432,9 +433,9 @@ export function Dashboard({
           </p>
         </div>
         {onAdd && (
-          <button className="button primary" onClick={onAdd}>
+          <Button size="compact" className="button primary" onClick={onAdd}>
             <Plus size={16} /> Add lead
-          </button>
+          </Button>
         )}
       </div>
       <div className={preview ? 'metrics' : 'metrics metrics-live'}>
